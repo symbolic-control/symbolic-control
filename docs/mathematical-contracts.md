@@ -14,6 +14,7 @@ physical inputs, and bounded disturbances where applicable. The initial
 applications are robot navigation and temperature regulation in a
 circular building.
 
+
 The contracts cover state partitioning and quantization, reachable-set
 enclosures, symbolic transitions, safety and reachability synthesis,
 finite-state automaton specifications, and controller concretization
