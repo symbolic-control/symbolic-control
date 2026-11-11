@@ -85,6 +85,9 @@
 {} 
 
 
+\usepackage{pdflscape}
+
+\usetikzlibrary{arrows.meta, positioning, fit, backgrounds}
 
 
 \usetikzlibrary{spy}
@@ -169,6 +172,7 @@
 \begin{multicols}{2}
 
 \section{Description of the Model and Theoretical Framework}
+\label{sec:theory}
 
 \lettrine[lines=3, findent=2pt]{S}{ymbolic} control offers a formal methodology 
 to synthesize controllers for complex, non-linear dynamic systems 
@@ -503,7 +507,443 @@ we have
 What this implies is that desired specifications on the continuous system can be achieved by applying them 
 to the abstract model without risk of loss.
 
+\section{Project Architecture and Pipeline}
+
+\lettrine[lines=3, findent=2pt]{I}{n} this section,
+we present the general architecture of the project,
+its modules, design choices, as well as the
+Application Programming Interfaces (APIs). This section
+does not aim to go deep into the implementation
+and, instead, presents the first layers of abstraction
+and the general pipeline. For more details on the implementation,
+we refer to~\cref{sec:implementation_det}.
+
+The project provides a generic framework for symbolic control
+based on the theoretical framework presented in~\cref{sec:theory}.
+This framework is not tied to a specific dynamical system
+or application. Instead, an application that intends to use it
+must provide the following elements:
+\begin{itemize}
+    \item \textbf{System dynamics}: the discrete-time continuous-state
+    model that computes the next state based on the current state,
+    a command and a perturbation:
+    \[
+        \mathbold{x}^+ =
+        f\left(\mathbold{x},\mathbold{u},\mathbold{w}\right).
+    \]
+    \item \textbf{State-space discretization}: the bounds defining the compact
+    space $\mathbb{X}$, the number of subdivisions for each coordinate,
+    as well as a flag for each coordinate determining whether it
+    should be treated as periodic.
+    \item \textbf{Command space and perturbations}: the finite set of
+    available commands and the bounds defining the perturbation space.
+    \item \textbf{Over-approximation set construction mechanism}: for this MVP,
+    we will only rely on the two techniques provided by the reference
+    paper~\citep{girard2024approches}, \emph{i.e.},
+    \textbf{bounds on the Jacobian of the transition function}
+    and \textbf{monotonicity}. The application must supply a certified
+    dynamics evaluator and valid Jacobian bounds or a valid monotonicity
+    declaration, depending on the selected technique
+    (details are presented further in this section).
+    \item \textbf{Controller specifications}: the specifications
+    based on which the framework will synthesize a controller for the system,
+    expressed as safety, reachability or an automaton-based task.
+\end{itemize}
+
+The generic framework assumes that the elements defined above
+are supplied as data or through interfaces, or stated as mathematical assumptions.
+Establishing the validity of these mathematical assumptions
+is outside the scope of the generic framework, although it
+checks structural and numerical consistency where applicable.
+
+\subsection{Overview of the Project Modules}
+
+The project has been designed in a modular way,
+with explicit dependencies and distinct responsibilities.
+We briefly present the functionality of each module:
+
+\begin{enumerate}
+    \item \texttt{models}: this module exposes the interfaces
+    through which the discrete-time continuous-state dynamical
+    system is described and evaluated. These interfaces specify
+    dimension-consistency requirements and distinguish ordinary
+    numerical evaluation from certified evaluation.
+    \item \texttt{discretization}: this module defines the state grid,
+    encodes and decodes abstract state identifiers, and computes
+    conservative bounds for each cell.
+    It also provides a \emph{quantization} policy for mapping
+    concrete states to abstract states, and decodes abstract
+    command identifiers into concrete inputs.
+    We note that the discretization of the state space will be using a 
+    uniform grid \emph{i.e.} we will use a uniform subdivision of the 1D segment
+    along each of the state space dimensions.
+    \item \texttt{reachability}: this module is responsible for computing
+    boxes that over-approximate the possible next states for each
+    state box and concrete command, accounting for the allowed perturbations,
+    using the selected mechanism (\emph{i.e.}, Jacobian bounds or monotonicity).
+    \item \texttt{abstraction}: this module uses the over-approximation
+    yielded by the \texttt{reachability} module to compute a description
+    of the set of possible next abstract states
+    (\emph{i.e.}, this module defines the abstract transition map $g$).
+    \item \texttt{transitions}: this module provides an API for subsequent modules
+    to query symbolic successors, supporting on-demand computation and
+    composition with a task automaton when applicable.
+    \item \texttt{specifications}: this module provides interfaces
+    for defining sets of safe and target symbolic states, automaton-based
+    tasks, and the cell labeling required by the latter.
+    \item \texttt{synthesis}: using the relevant module interfaces,
+    this module computes the winning set and constructs a policy
+    for the provided specification. The winning set consists of states
+    from which the controller can guarantee satisfaction of the safety,
+    reachability or automaton-based specification, as applicable.
+    \item \texttt{controllers}: this module stores the generated policy
+    and executes it by quantizing the observed state, querying the policy,
+    and decoding the selected command (in other words, this module
+    implements the generated controller $\psi$).
+    Additionally, for automaton-based tasks, it maintains controller memory.
+    \item \texttt{core}$^*$: this module defines the identifiers, shared types,
+    views, error types and results to be used consistently across
+    the whole pipeline.
+    \item \texttt{sets}$^*$: this module defines interfaces and representations
+    for symbolic state sets, supporting efficient set operations.
+\end{enumerate}
+The modules marked with an asterisk (*) sit outside the main workflow
+and provide shared types and supporting operations for compatibility
+and data flow across the project.
+
+\subsection{General Pipeline}
+
+The framework does not expose a single entry point for the entire
+workflow. Rather, it offers a set of composable modules
+that an application can assemble and invoke as needed.
+
+The application provides --- as we have already discussed ---
+the continuous-state model $f$, the state space $\mathbb{X}$,
+the number of subdivisions per coordinate, the periodicity flags,
+and a boundary policy. The latter dictates
+which interval takes ownership of a shared boundary point.
+Unless mentioned otherwise, this policy uses half-open intervals
+of the form $[x,y)$, except that the final interval along a
+nonperiodic coordinate also includes the upper endpoint.
+Periodic coordinates are normalized into their canonical
+half-open interval.
+Furthermore, the application must define its underlying
+set of commands and perturbation space $\mathbb{W}$,
+as well as the over-approximation computation mechanism,
+the information required by that mechanism, and the specifications.
+
+These elements define what we will refer to from now on
+as \textbf{an application configuration}.
+The application can then construct a \texttt{UniformGrid}
+object from the \texttt{discretization} module,
+which defines the grid geometry and symbolic state encoding.
+It also constructs a \texttt{Quantizer}, implementing the
+abstraction map $q$, and a \texttt{CartesianCommandSet},
+implementing the command concretization map $p$.
+
+The application also constructs an enclosure provider
+based on its configuration, using either
+\texttt{MonotoneEnclosure} or \texttt{BoundedDerivativeEnclosure}.
+Separately, it uses its specifications to construct the symbolic
+safe, admissible and target sets required by the selected objective.
+These specification sets are inputs to synthesis;
+the winning set has not yet been computed.
+For automaton-based tasks, the application also supplies
+the task automaton and the corresponding cell-labeling rule.
+
+At this point, the application constructs an
+\texttt{OnDemandTransitions} object, connecting the grid,
+command set, enclosure provider and perturbation bounds.
+The principle of this approach is to compute symbolic successors
+when requested, without precomputing and storing the entire
+transition relation.
+
+A \texttt{BoxSuccessorCursor} exposes these successors through
+a common traversal interface. For automaton-based tasks,
+a \texttt{ProductTransitionProvider} additionally combines each
+physical successor with the corresponding automaton memory update.
+The application then constructs an \texttt{ExplicitPredecessor}
+object over the selected transition provider.
+
+Once these components have been assembled, the application
+invokes the appropriate controller-synthesis function,
+providing the predecessor object, the specification sets,
+and a policy builder.
+Safety synthesis operates on the safe set, whereas reachability
+synthesis operates on the target and admissible sets.
+Automaton-based tasks are handled through reachability synthesis
+over the product of the physical symbolic system and the task automaton.
+
+During synthesis, predecessor computations determine whether
+a symbolic state admits a command whose successor set is nonempty
+and entirely contained in the current candidate winning set.
+Each required successor query triggers the following operations:
+\begin{enumerate}
+    \item The grid reconstructs conservative bounds for the source cell,
+    and the command set decodes the symbolic command into a concrete input.
+    \item The enclosure provider computes a box containing all possible
+    next states for that cell, command and perturbation space.
+    \item The \texttt{abstraction} module maps this box to a compact
+    description of possible successor cells, accounting for periodicity
+    and possible exits from the modeled domain.
+    \item The transition provider enumerates the symbolic successors.
+    For an automaton-based task, it also updates the automaton state
+    using each successor cell's label.
+    \item The predecessor computation checks whether every successor
+    belongs to the required set. A command is rejected as soon as
+    a successor outside that set is found.
+\end{enumerate}
+
+The synthesis algorithm repeats these predecessor computations
+until its fixed-point iteration converges.
+For safety, the candidate set progressively shrinks to retain
+states from which the system can remain safe indefinitely.
+For reachability, it progressively expands from the target set
+to include states from which the target can be reached
+while remaining admissible.
+
+Policy construction selects one suitable command for each
+nonterminal winning state. In the safety case, this command
+keeps all successors inside the final winning set.
+In the reachability case, commands are recorded as new states
+enter the winning set, ensuring that their successors belong
+to an earlier iteration and therefore make progress toward the target.
+Target states are marked as terminal.
+The completed policy and its winning domain are then
+made available to the application.
+
+Finally, the application uses the \texttt{controllers} module
+to execute the synthesized policy.
+For each concrete observation, the controller quantizes the state,
+queries the policy, and decodes the selected command.
+For automaton-based tasks, it also processes the current cell's
+label and maintains the corresponding controller memory.
+The application remains responsible for applying the command
+to the physical system or simulation and obtaining the next observation.
+
+Controller execution therefore uses the previously constructed policy;
+it does not repeat the reachable-set enclosure or synthesis computations
+at every time step. Reachability and finite-task execution terminate
+when the policy reports that the target has been reached (See~\cref{fig:framework_pipeline}).
 \end{multicols}
+
+
+
+\begin{figure}[htbp]
+    \centering
+    \resizebox{0.8\linewidth}{!}{%
+    \begin{tikzpicture}[
+        font=\small,
+        box/.style={
+            draw,
+            rounded corners=3pt,
+            thick,
+            align=center,
+            text width=2.7cm,
+            minimum height=1.2cm,
+            inner sep=6pt,
+            fill=white
+        },
+        artifact/.style={
+            box,
+            fill=green!10,
+            draw=green!40!black
+        },
+        flow/.style={
+            -{Latex[length=2.5mm]},
+            thick
+        },
+        reuse/.style={
+            flow,
+            dashed,
+            draw=blue!60!black
+        },
+        annotation/.style={
+            font=\footnotesize,
+            align=center,
+            fill=white,
+            inner sep=3pt
+        },
+        phase/.style={
+            draw,
+            rounded corners=6pt,
+            thick,
+            inner sep=12pt
+        }
+    ]
+
+    % Phase 1: configuration and controller construction
+    \node[box] (config) at (0,0)
+        {Application\\configuration};
+
+    \node[box] (components) at (3.8,1.8)
+        {Grid, commands,\\quantizer and\\enclosure provider};
+
+    \node[box] (specification) at (3.8,-1.8)
+        {Specification sets\\and policy builder};
+
+    \node[box] (providers) at (7.6,1.8)
+        {Transition and\\predecessor providers};
+
+    \node[box] (synthesis) at (11.4,0)
+        {Controller\\synthesis};
+
+    \node[artifact] (policy) at (15.2,0)
+        {Policy and\\winning domain};
+
+    \draw[flow] (config) |- (components);
+    \draw[flow] (config) |- (specification);
+    \draw[flow] (components) -- (providers);
+    \draw[flow] (providers) -| (synthesis);
+    \draw[flow] (specification) -| (synthesis);
+    \draw[flow] (synthesis) -- (policy);
+
+    % Phase 2: controller usage
+    % Phase 2: below Phase 1, shifted left
+\node[box] (feedback) at (9,-7)
+    {Feedback execution\\
+     \footnotesize Quantize, query policy,\\decode command};
+
+\node[box] (observation) at (9,-4.5)
+    {Concrete\\observation};
+
+\node[box] (command) at (13,-7)
+    {Concrete\\command};
+
+\node[box] (application) at (13,-4.5)
+    {Application:\\apply command and\\observe system};
+
+% Policy connection routed around the execution loop
+\draw[flow]
+    (policy.east)
+    -- (17.4,0)
+    -- (17.4,-8.8)
+    -- (9,-8.8)
+    -- (feedback.south);
+
+% Execution loop
+\draw[flow] (observation) -- (feedback);
+\draw[flow] (feedback) -- (command);
+\draw[flow] (command) -- (application);
+\draw[flow] (application) -- (observation);
+
+% Reuse of setup components during execution
+\draw[reuse]
+    (components.south)
+    -- (3.8,0.3)
+    -- (5.7,0.3)
+    -- (5.7,-7)
+    -- (feedback.west);
+
+\node[annotation, text=blue!60!black]
+    at (5.7,-4.5)
+    {Reuse quantizer\\and command set};
+
+    % Phase backgrounds
+    \begin{scope}[on background layer]
+        \node[
+            phase,
+            fill=blue!3,
+            draw=blue!45!black,
+            fit=(config)(components)(specification)(providers)
+                (synthesis)(policy),
+            label={
+                [font=\bfseries, text=blue!45!black]
+                above:Phase 1: Controller construction
+            }
+        ] {};
+
+        \node[
+            phase,
+            fill=orange!5,
+            draw=orange!60!black,
+            fit=(observation)(feedback)(command)(application),
+            label={
+                [font=\bfseries, text=orange!60!black]
+                above:Phase 2: Controller usage
+            }
+        ] {};
+    \end{scope}
+
+    \end{tikzpicture}%
+    }
+    \caption{General workflow of the framework.
+    The application assembles the components used for controller
+    synthesis, then executes the resulting policy in a feedback loop.
+    Dashed arrows indicate reuse of configured components.
+    Automaton-specific components and execution memory are omitted
+    for clarity.}
+    \label{fig:framework_pipeline}
+\end{figure}
+
+\begin{multicols}{2}
+
+\subsection{Main Design Choices}
+
+The architecture presented above follows three main design choices:
+separating application-specific definitions from generic algorithms,
+computing transitions on demand, and separating controller synthesis
+from controller execution.
+
+\paragraph{Separation of application-specific definitions from generic algorithms.}
+The dynamics and specifications depend on the application,
+whereas the operations used to construct the symbolic abstraction
+and synthesize a controller follow a common procedure.
+The framework therefore exposes interfaces through which an application
+supplies its model, configuration and specifications.
+Generic algorithms operate through these interfaces without depending
+on a particular application.
+This separation allows the same components to be reused for different
+systems and makes it possible to test modules independently,
+provided that their dependencies satisfy the expected interfaces
+and mathematical contracts.
+
+\paragraph{On-demand transition computation.}
+Explicitly storing the complete transition relation can require
+substantial memory as the numbers of symbolic states, commands
+and possible successors increase.
+The framework therefore computes successors when requested
+during synthesis.
+For each queried state-command pair, it constructs a reachable-set
+enclosure and maps it to a compact description of symbolic successors.
+These successors can then be traversed without allocating
+a complete list of their identifiers.
+
+This approach reduces the memory required to represent transitions,
+but introduces a trade-off: repeated queries for the same pair
+may repeat the enclosure and abstraction computations.
+On-demand computation therefore does not, by itself, guarantee
+a shorter execution time or fewer evaluated state-command pairs.
+The transition-provider interface keeps this representation choice
+separate from synthesis, allowing other representations or caching
+strategies to be introduced without changing the synthesis algorithms,
+provided that transition semantics are preserved.
+
+\paragraph{Separation of controller synthesis from execution.}
+Controller synthesis performs the expensive computations needed
+to determine the winning domain and construct a suitable policy.
+Once this policy has been produced, controller execution uses it
+to select commands from concrete observations.
+The execution phase consists primarily of state quantization,
+policy lookup and command decoding, together with labeling
+and memory updates for automaton-based tasks.
+
+This separation avoids repeating synthesis and reachable-set
+computations at every execution step.
+It also allows temporary synthesis workspaces to be released
+while retaining the policy and the components required for execution.
+The application remains responsible for obtaining observations
+and applying the selected commands.
+The policy must be used with the model assumptions, discretization,
+command interpretation and specification for which it was synthesized;
+changes to these elements may require a new synthesis run.
+
+\section{Implementation Details}
+\label{sec:implementation_det}
+
+\end{multicols}
+
+
 
 \break
 \bibliographystyle{apalike}
