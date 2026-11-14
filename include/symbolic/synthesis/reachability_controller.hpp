@@ -147,3 +147,5 @@ Result<typename Builder::Policy> synthesize_reachability_controller(
     Builder builder);
 
 } // namespace symbolic
+
+#include <symbolic/synthesis/reachability_controller.tpp>
