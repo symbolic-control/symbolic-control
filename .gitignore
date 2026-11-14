@@ -17,3 +17,5 @@
 *.snm
 *.vrb
 *.xdv
+/.vscode/
+/build/
