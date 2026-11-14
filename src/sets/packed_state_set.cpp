@@ -28,7 +28,7 @@ Result<PackedStateSet> PackedStateSet::create(
     // states = 0 ... 64
     // therefore we need two 64-bit words.
     const std::uint64_t word_count_u64 =
-        ordinary_state_count / 64u + 1u;
+        ordinary_state_count / 64u + 1u; 
 
     // Check that the number of words can be represented by size_t.
     if (word_count_u64 >

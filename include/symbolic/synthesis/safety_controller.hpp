@@ -119,3 +119,4 @@ Result<typename Builder::Policy> synthesize_safety_controller(
     Builder builder);
 
 }
+#include <symbolic/synthesis/safety_controller.tpp>

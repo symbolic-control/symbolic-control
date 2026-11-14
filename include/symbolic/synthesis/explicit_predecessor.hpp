@@ -248,3 +248,5 @@ private:
 };
 
 } // namespace symbolic
+
+#include <symbolic/synthesis/explicit_predecessor.tpp>
