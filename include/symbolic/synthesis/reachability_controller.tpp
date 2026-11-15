@@ -177,24 +177,75 @@ Result<typename Builder::Policy> synthesize_reachability_controller(
 
     auto workspace = std::move(workspace_result).value();
 
+    auto candidates_result = provider.make_empty_set();
+    if (!candidates_result) {
+        return propagate(
+            std::move(candidates_result).error(),
+            "creating the candidate buffer");
+    }
+    auto candidates = std::move(candidates_result).value();
+
+    const auto record_witness = [&builder, command_count](
+        StateId state, CommandId command)
+    {
+        if (command.value == 0 || command.value > command_count) {
+            return Result<void>::failure(Error{
+                ErrorCode::internal_invariant_violation,
+                "synthesize_reachability_controller",
+                "The witness provider returned an invalid command at state "
+                    + std::to_string(state.value) + "."
+            });
+        }
+
+        auto recorded = builder.record_command(state, command);
+        if (!recorded) {
+            recorded.error().message +=
+                " [synthesize_reachability_controller: recording command "
+                + std::to_string(command.value)
+                + " at state " + std::to_string(state.value) + "]";
+        }
+        return recorded;
+    };
+
+    constexpr bool emits_witnesses = requires {
+        {
+            provider.compute_with_witnesses(
+                current, candidates, layer, workspace, record_witness)
+        } -> std::same_as<Result<void>>;
+    };
+
     for (;;) {
-        // layer = admissible intersection Pre(current).
-        auto computed = provider.compute(
-            current, admissible, layer, workspace);
+        auto difference = candidates.assign_difference(admissible, current);
+        if (!difference) {
+            return propagate(
+                std::move(difference).error(),
+                "selecting states that still need a decision");
+        }
+
+        auto candidates_empty = candidates.is_empty();
+        if (!candidates_empty) {
+            return propagate(
+                std::move(candidates_empty).error(),
+                "checking the remaining candidates");
+        }
+        if (candidates_empty.value()) {
+            return std::move(builder).finish(current);
+        }
+
+        // The successor target remains fixed while recording the layer.
+        auto computed = [&] {
+            if constexpr (emits_witnesses) {
+                return provider.compute_with_witnesses(
+                    current, candidates, layer, workspace, record_witness);
+            } else {
+                return provider.compute(current, candidates, layer, workspace);
+            }
+        }();
 
         if (!computed) {
             return propagate(
                 std::move(computed).error(),
                 "computing a predecessor layer");
-        }
-
-        // Keep only newly discovered states.
-        auto difference = layer.assign_difference(layer, current);
-
-        if (!difference) {
-            return propagate(
-                std::move(difference).error(),
-                "removing previously winning states");
         }
 
         auto layer_empty = layer.is_empty();
