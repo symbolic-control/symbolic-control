@@ -6,6 +6,7 @@
 #pragma once
 
 #include <concepts>
+#include <concepts>
 #include <cstdint>
 #include <functional>
 
