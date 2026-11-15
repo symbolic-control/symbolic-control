@@ -260,34 +260,32 @@ Result<typename Builder::Policy> synthesize_reachability_controller(
             return std::move(builder).finish(current);
         }
 
-        std::uint64_t id = 0;
+        if constexpr (!emits_witnesses) {
+            // Providers with only compute() and find() use two passes.
+            std::uint64_t id = 0;
+            while (id < state_count) {
+                ++id;
+                const StateId state{id};
 
-        // current remains unchanged throughout this entire layer.
-        while (id < state_count) {
-            ++id;
-            const StateId state{id};
+                auto discovered = layer.contains(state);
+                if (!discovered) {
+                    return propagate(
+                        std::move(discovered).error(),
+                        "checking layer membership at state "
+                            + std::to_string(id));
+                }
+                if (!discovered.value()) {
+                    continue;
+                }
 
-            auto discovered = layer.contains(state);
+                auto witness = provider.find(state, current, workspace);
+                if (!witness) {
+                    return propagate(
+                        std::move(witness).error(),
+                        "finding a progress command at state "
+                            + std::to_string(id));
+                }
 
-            if (!discovered) {
-                return propagate(
-                    std::move(discovered).error(),
-                    "checking layer membership at state "
-                        + std::to_string(id));
-            }
-
-            if (!discovered.value()) {
-                continue;
-            }
-
-            auto witness = provider.find(state, current, workspace);
-
-            if (!witness) {
-                return propagate(
-                    std::move(witness).error(),
-                    "finding a progress command at state "
-                        + std::to_string(id));
-            }
 
             if (!witness.value().has_value()) {
                 return failure(
