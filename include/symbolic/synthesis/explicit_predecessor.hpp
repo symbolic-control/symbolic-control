@@ -237,6 +237,34 @@ public:
         Set& output,
         Workspace& workspace) const;
 
+        Workspace& workspace) const;
+
+    /**
+     * @brief Computes the predecessor and reports each winning command.
+     *
+     * Applies the same checks as compute(). For every accepted state,
+     * calls on_witness(state, command) once with the witness from find().
+     * Calls are synchronous and sequential.
+     * Callback errors are propagated. On failure, output and any effects
+     * of callbacks already invoked may be partial.
+     *
+     * @pre The callback does not modify target, candidates, output, or
+     *      workspace.
+     */
+    template<class OnWitness>
+        requires requires(OnWitness& callback,
+                          const StateId& state,
+                          const CommandId& command) {
+            { callback(state, command) } -> std::same_as<Result<void>>;
+        }
+    [[nodiscard]]
+    Result<void> compute_with_witnesses(
+        const Set& target,
+        const Set& candidates,
+        Set& output,
+        Workspace& workspace,
+        OnWitness&& on_witness) const;
+
 private:
     ExplicitPredecessor(
         const Transitions& transitions,
