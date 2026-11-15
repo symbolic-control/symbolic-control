@@ -191,6 +191,25 @@ Result<void> ExplicitPredecessor<Transitions>::compute(
     Set& output,
     Workspace& workspace) const
 {
+    return compute_with_witnesses(
+        target, candidates, output, workspace,
+        [](StateId, CommandId) { return Result<void>::success(); });
+}
+
+template<SuccessorProvider Transitions>
+template<class OnWitness>
+    requires requires(OnWitness& callback,
+                      const StateId& state,
+                      const CommandId& command) {
+        { callback(state, command) } -> std::same_as<Result<void>>;
+    }
+Result<void> ExplicitPredecessor<Transitions>::compute_with_witnesses(
+    const Set& target,
+    const Set& candidates,
+    Set& output,
+    Workspace& workspace,
+    OnWitness&& on_witness) const
+{
     if (!compatible_with(target)
         || !compatible_with(candidates)
         || !compatible_with(output)) {
