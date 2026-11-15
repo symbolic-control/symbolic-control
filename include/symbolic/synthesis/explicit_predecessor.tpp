@@ -269,11 +269,16 @@ Result<void> ExplicitPredecessor<Transitions>::compute_with_witnesses(
                 return failure(std::move(witness).error(), state);
             }
 
-            if (witness.value().has_value()) {
+            if (const auto& command = witness.value(); command) {
                 auto inserted = output.set(state);
 
                 if (!inserted) {
                     return failure(std::move(inserted).error(), state);
+                }
+
+                auto reported = on_witness(state, *command);
+                if (!reported) {
+                    return failure(std::move(reported).error(), state);
                 }
             }
 
