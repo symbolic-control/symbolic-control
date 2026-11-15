@@ -1,0 +1,289 @@
+/**
+ * @file on_demand.tpp
+ * @brief Definitions of the OnDemandTransitions operations.
+ *
+ * Included at the end of on_demand.hpp. Do not compile this file
+ * as a separate translation unit.
+ */
+
+#pragma once
+
+#include <cstddef>
+#include <functional>
+#include <new>
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include <symbolic/core/certified_numerics.hpp>
+
+namespace symbolic {
+
+namespace detail {
+
+/**
+ * @brief Adds the failing transition and stage to an underlying error.
+ *
+ * Keeps the original error code, operation, and message, so the cause
+ * remains available to callers and readers.
+ *
+ * @note Runs only on failure, so it may allocate.
+ */
+[[nodiscard]]
+inline Error with_transition_context(
+    Error cause,
+    const char* stage,
+    StateId state,
+    CommandId command)
+{
+    return Error{
+        cause.code,
+        "OnDemandTransitions::successors",
+        "State " + std::to_string(state.value) +
+            ", command " + std::to_string(command.value) +
+            ", " + stage + ": " + cause.operation +
+            ": " + cause.message
+    };
+}
+
+} // namespace detail
+
+template<BoxEnclosureProvider EnclosureProvider>
+    requires std::move_constructible<
+        typename EnclosureProvider::Workspace>
+OnDemandTransitions<EnclosureProvider>::Workspace::Workspace(
+    const UniformGrid* grid,
+    const CartesianCommandSet* commands,
+    const EnclosureProvider* enclosure,
+    typename EnclosureProvider::Workspace enclosure_workspace)
+    : grid_(grid),
+      commands_(commands),
+      enclosure_(enclosure),
+      enclosure_workspace_(std::move(enclosure_workspace)) {}
+
+template<BoxEnclosureProvider EnclosureProvider>
+    requires std::move_constructible<
+        typename EnclosureProvider::Workspace>
+OnDemandTransitions<EnclosureProvider>::OnDemandTransitions(
+    const UniformGrid& grid,
+    const CartesianCommandSet& commands,
+    const EnclosureProvider& enclosure,
+    std::vector<Real> disturbance_lower,
+    std::vector<Real> disturbance_upper)
+    : grid_(&grid),
+      commands_(&commands),
+      enclosure_(&enclosure),
+      disturbance_lower_(std::move(disturbance_lower)),
+      disturbance_upper_(std::move(disturbance_upper)) {}
+
+template<BoxEnclosureProvider EnclosureProvider>
+    requires std::move_constructible<
+        typename EnclosureProvider::Workspace>
+Result<OnDemandTransitions<EnclosureProvider>>
+OnDemandTransitions<EnclosureProvider>::create(
+    std::reference_wrapper<const UniformGrid> grid,
+    std::reference_wrapper<const CartesianCommandSet> commands,
+    std::reference_wrapper<const EnclosureProvider> enclosure,
+    BoxView disturbance_box)
+{
+    using Output = Result<OnDemandTransitions>;
+
+    const std::size_t disturbance_size =
+        enclosure.get().disturbance_dimension();
+
+    if (grid.get().dimension() != enclosure.get().state_dimension() ||
+        commands.get().dimension() != enclosure.get().command_dimension() ||
+        disturbance_box.lower.size() != disturbance_size ||
+        disturbance_box.upper.size() != disturbance_size) {
+        return Output::failure({
+            ErrorCode::dimension_mismatch,
+            "OnDemandTransitions::create",
+            "The grid, commands, disturbance box, and enclosure disagree."
+        });
+    }
+
+    if (!all_finite(disturbance_box.lower) ||
+        !all_finite(disturbance_box.upper)) {
+        return Output::failure({
+            ErrorCode::invalid_argument,
+            "OnDemandTransitions::create",
+            "Disturbance bounds must be finite."
+        });
+    }
+
+    if (!bounds_ordered(disturbance_box.lower, disturbance_box.upper)) {
+        return Output::failure({
+            ErrorCode::invalid_bounds,
+            "OnDemandTransitions::create",
+            "Every lower bound must not exceed its upper bound."
+        });
+    }
+
+    try {
+        return Output::success(OnDemandTransitions{
+            grid.get(),
+            commands.get(),
+            enclosure.get(),
+            std::vector<Real>(
+                disturbance_box.lower.begin(),
+                disturbance_box.lower.end()),
+            std::vector<Real>(
+                disturbance_box.upper.begin(),
+                disturbance_box.upper.end())
+        });
+    } catch (const std::bad_alloc&) {
+        return Output::failure({
+            ErrorCode::resource_exhausted,
+            "OnDemandTransitions::create",
+            "Unable to allocate the disturbance bounds."
+        });
+    } catch (const std::length_error&) {
+        return Output::failure({
+            ErrorCode::resource_exhausted,
+            "OnDemandTransitions::create",
+            "The disturbance bounds exceed container capacity."
+        });
+    }
+}
+
+template<BoxEnclosureProvider EnclosureProvider>
+    requires std::move_constructible<
+        typename EnclosureProvider::Workspace>
+Result<typename OnDemandTransitions<EnclosureProvider>::Workspace>
+OnDemandTransitions<EnclosureProvider>::make_workspace() const
+{
+    using Output = Result<Workspace>;
+
+    const std::size_t state_size = grid_->dimension();
+
+    try {
+        auto enclosure_workspace = enclosure_->make_workspace();
+
+        if (!enclosure_workspace) {
+            return Output::failure(
+                std::move(enclosure_workspace).error());
+        }
+
+        Workspace workspace{
+            grid_,
+            commands_,
+            enclosure_,
+            std::move(enclosure_workspace).value()
+        };
+
+        workspace.cell_lower_.resize(state_size);
+        workspace.cell_upper_.resize(state_size);
+        workspace.command_.resize(commands_->dimension());
+        workspace.reachable_lower_.resize(state_size);
+        workspace.reachable_upper_.resize(state_size);
+        workspace.successor_axes_.resize(state_size);
+
+        return Output::success(std::move(workspace));
+    } catch (const std::bad_alloc&) {
+        return Output::failure({
+            ErrorCode::resource_exhausted,
+            "OnDemandTransitions::make_workspace",
+            "Unable to allocate transition storage."
+        });
+    } catch (const std::length_error&) {
+        return Output::failure({
+            ErrorCode::resource_exhausted,
+            "OnDemandTransitions::make_workspace",
+            "Transition storage exceeds container capacity."
+        });
+    }
+}
+
+template<BoxEnclosureProvider EnclosureProvider>
+    requires std::move_constructible<
+        typename EnclosureProvider::Workspace>
+Result<BoxSuccessorsView> OnDemandTransitions<EnclosureProvider>::successors(
+    StateId state,
+    CommandId command,
+    Workspace& workspace) const
+{
+    using Output = Result<BoxSuccessorsView>;
+
+    // A moved-from workspace keeps its pointers but loses its buffers.
+    if (workspace.grid_ != grid_ ||
+        workspace.commands_ != commands_ ||
+        workspace.enclosure_ != enclosure_ ||
+        workspace.successor_axes_.size() != grid_->dimension()) {
+        return Output::failure({
+            ErrorCode::incompatible_configuration,
+            "OnDemandTransitions::successors",
+            "The workspace is moved-from or has different dependencies."
+        });
+    }
+
+    if (state.value > cell_count() ||
+        command.value == 0 ||
+        command.value > command_count()) {
+        return Output::failure({
+            ErrorCode::invalid_identifier,
+            "OnDemandTransitions::successors",
+            "State " + std::to_string(state.value) +
+                " or command " + std::to_string(command.value) +
+                " is out of range."
+        });
+    }
+
+    if (state == outside_state) {
+        for (AxisSuccessors& axis : workspace.successor_axes_) {
+            axis = AxisSuccessors{};
+        }
+
+        return Output::success(BoxSuccessorsView{
+            *grid_,
+            workspace.successor_axes_,
+            true
+        });
+    }
+
+    const MutableBoxView cell{workspace.cell_lower_, workspace.cell_upper_};
+
+    Result<void> bounds = grid_->cell_bounds(state, cell);
+
+    if (!bounds) {
+        return Output::failure(detail::with_transition_context(
+            std::move(bounds).error(), "cell bounds", state, command));
+    }
+
+    Result<void> decoded = commands_->command(command, workspace.command_);
+
+    if (!decoded) {
+        return Output::failure(detail::with_transition_context(
+            std::move(decoded).error(), "command decoding", state, command));
+    }
+
+    const MutableBoxView reachable{
+        workspace.reachable_lower_,
+        workspace.reachable_upper_
+    };
+
+    Result<void> enclosed = enclosure_->enclose(
+        cell.as_const(),
+        workspace.command_,
+        BoxView{disturbance_lower_, disturbance_upper_},
+        reachable,
+        workspace.enclosure_workspace_);
+
+    if (!enclosed) {
+        return Output::failure(detail::with_transition_context(
+            std::move(enclosed).error(), "enclosure", state, command));
+    }
+
+    Result<BoxSuccessorsView> mapped = BoxSuccessorMapper(*grid_).map(
+        reachable.as_const(),
+        workspace.successor_axes_);
+
+    if (!mapped) {
+        return Output::failure(detail::with_transition_context(
+            std::move(mapped).error(), "successor mapping", state, command));
+    }
+
+    return mapped;
+}
+
+} // namespace symbolic
