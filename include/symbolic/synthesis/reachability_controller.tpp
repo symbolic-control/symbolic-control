@@ -287,31 +287,17 @@ Result<typename Builder::Policy> synthesize_reachability_controller(
                 }
 
 
-            if (!witness.value().has_value()) {
-                return failure(
-                    ErrorCode::internal_invariant_violation,
-                    "Newly winning state " + std::to_string(id)
-                        + " has no command leading into the previous winning domain.");
-            }
+                if (!witness.value().has_value()) {
+                    return failure(
+                        ErrorCode::internal_invariant_violation,
+                        "Newly winning state " + std::to_string(id)
+                            + " has no command leading into the previous winning domain.");
+                }
 
-            const CommandId command = *witness.value();
-
-            if (command.value == 0 || command.value > command_count) {
-                return failure(
-                    ErrorCode::internal_invariant_violation,
-                    "The witness provider returned an invalid command at state "
-                        + std::to_string(id) + ".");
-            }
-
-            auto recorded = builder.record_command(state, command);
-
-            if (!recorded) {
-                return propagate(
-                    std::move(recorded).error(),
-                    "recording command "
-                        + std::to_string(command.value)
-                        + " at state "
-                        + std::to_string(id));
+                auto recorded = record_witness(state, *witness.value());
+                if (!recorded) {
+                    return Result<Policy>::failure(std::move(recorded).error());
+                }
             }
         }
 
