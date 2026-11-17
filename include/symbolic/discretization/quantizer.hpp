@@ -231,4 +231,6 @@ private:
     BoundaryPolicy policy_;
 };
 
-}
+} // namespace symbolic
+
+#include <symbolic/discretization/quantizer.tpp>

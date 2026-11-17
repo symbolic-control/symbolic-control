@@ -33,3 +33,45 @@ cannot bound a cell position more tightly. Nonperiodic exits use direct
 comparisons with the stored endpoints. Periodic axes reduce the integer cell
 range modulo the subdivision count, retaining both seam-adjacent cells when
 the enclosure reaches the seam.
+
+## Grid cell bounds
+
+For an axis with exact endpoints `L` and `U`, boundary `j` is
+`L + (j / n) * (U - L)`. The 32-bit indices and subdivision count are
+exactly representable in `Real`. For an interior boundary, the width
+and the fraction are nonnegative, so composing the basic wrappers
+preserves the lower or upper inequality through multiplication and
+addition. The resulting bounds can be tightened with `L` and `U`
+because every boundary lies in the closed axis. The outer endpoints are
+returned directly. If the upper width or offset bound overflows, `U`
+is still a finite upper bound. Both endpoint buffers contain certified
+closed bounds after a successful return, including for periodic axes
+before normalization.
+
+## Quantization and periodic normalization
+
+Quantization interprets each finite binary64 coordinate as a signed
+integer in units of 2^-1074, using its stored significand and exponent.
+Each magnitude needs at most 2098 bits, a distance needs at most 2099
+bits, and multiplying a distance by a 32-bit subdivision count needs
+at most 2131 bits. A fixed 2144-bit stack integer covers these values.
+Arithmetic on 32-bit words uses 64-bit intermediates for carries,
+borrows, and products. Each operation fits its declared representation.
+
+For a normalized coordinate `z`, the comparison with boundary `j`
+is the integer comparison of `n * (z - L)` with `j * (U - L)` in the
+same units. Binary search finds the owning cell and detects exact
+equality. After a boundary policy selects coordinates, closed-cell
+incidence is checked using the same comparisons, with both end cells
+incident at a periodic seam.
+
+A wrapped coordinate uses the Euclidean remainder of `x - L` by
+`U - L` in these integer units. Binary long division computes the
+remainder exactly even when a floating-point subtraction of the
+endpoints would overflow. The result is converted back to `Real`
+only if every required bit is representable. Otherwise quantization
+returns `numerical_failure` because the boundary policy interface
+expects an exact canonical observation. Coordinates already in the
+canonical interval are returned directly. The workspace and fixed-size
+integers allow successful grid-bound and quantization calls without
+allocating memory, assuming the supplied policy itself is allocation-free.
