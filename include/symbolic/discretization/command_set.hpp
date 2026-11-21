@@ -68,6 +68,8 @@ public:
      * Reported errors include:
      * - ErrorCode::invalid_argument for empty coordinate sets,
      *   nonfinite values, or duplicate values.
+     * - ErrorCode::numerical_failure if gradual underflow is unavailable
+     *   for comparing command values.
      * - ErrorCode::arithmetic_overflow for unrepresentable counts
      *   or storage-size arithmetic.
      * - ErrorCode::resource_exhausted for storage allocation failure

@@ -7,7 +7,9 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <span>
+#include <utility>
 #include <vector>
 
 #include <symbolic/core/ids.hpp>
@@ -63,9 +65,11 @@ public:
      *
      * Checks that axes is nonempty, bounds are finite and strictly increasing,
      * subdivision counts are positive, and strides and total cell count fit
-     * in std::uint64_t.
+     * in std::uint64_t. Reports numerical_failure if gradual underflow
+     * is unavailable for the bound comparisons.
      *
-     * Allocates metadata proportional to axes.size(), not to the cell count.
+     * Allocates metadata proportional to axes.size(), including bounded
+     * tables of interior boundaries on small axes.
      *
      * @note Resource failures are reported where possible. Constructing the
      * Error itself may allocate, so allocation failure may still propagate.
@@ -178,21 +182,30 @@ public:
         MutableBoxView output) const;
 
 private:
-    /**
-     * @brief Takes ownership of previously validated grid metadata.
-     * @param axes Validated axis descriptions.
-     * @param strides Encoding strides, with the first coordinate varying fastest.
-     * @param cell_count Checked product of all subdivision counts.
-     * @pre Metadata is internally consistent and satisfies create() validation.
-     */
+    static constexpr auto uncached = std::numeric_limits<std::size_t>::max();
+
+    struct AxisMetadata {
+        std::uint64_t stride;
+        std::size_t boundary_offset = uncached;
+    };
+
+    struct BoundaryBounds {
+        Real lower;
+        Real upper;
+    };
+
     UniformGrid(
         std::vector<GridAxis> axes,
-        std::vector<std::uint64_t> strides,
+        std::vector<AxisMetadata> metadata,
         std::uint64_t cell_count) noexcept;
 
-    std::vector<GridAxis> axes_;          ///< Owned coordinate configurations.
-    std::vector<std::uint64_t> strides_;  ///< Products of preceding subdivision counts.
-    std::uint64_t cell_count_;            ///< Number of ordinary cells.
+    void cache_small_axes();
+
+    std::vector<GridAxis> axes_;
+    std::vector<AxisMetadata> metadata_;
+    std::uint64_t cell_count_;
+    std::vector<BoundaryBounds> boundary_bounds_;
+    std::pair<int, unsigned> boundary_rounding_{-1, 0};
 };
 
-} 
+} // namespace symbolic

@@ -8,10 +8,12 @@
 
 #pragma once
 
+#include <cfenv>
 #include <cfloat>
 #include <cmath>
 #include <cstddef>
 #include <limits>
+#include <utility>
 
 #if defined(__SSE2__) && (defined(__x86_64__) || defined(__i386__))
 #include <xmmintrin.h>
@@ -56,6 +58,21 @@ inline bool has_gradual_underflow() noexcept
         && minimum_subnormal * (normal / subnormal) == normal;
 #endif
 }
+
+namespace detail {
+
+// SSE rounding can be set independently of the mode reported by fegetround().
+[[nodiscard]]
+inline std::pair<int, unsigned> rounding_configuration() noexcept
+{
+#if defined(__SSE2__) && (defined(__x86_64__) || defined(__i386__))
+    return {std::fegetround(), _mm_getcsr() & _MM_ROUND_MASK};
+#else
+    return {std::fegetround(), 0};
+#endif
+}
+
+} // namespace detail
 
 /**
  * @name Outward-rounded arithmetic

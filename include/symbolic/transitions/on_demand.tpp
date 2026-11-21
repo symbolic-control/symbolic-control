@@ -10,7 +10,6 @@
 
 #include <symbolic/transitions/on_demand.hpp>
 
-#include <cfenv>
 #include <cstddef>
 #include <functional>
 #include <new>
@@ -262,17 +261,9 @@ Result<BoxSuccessorsView> OnDemandTransitions<EnclosureProvider>::successors(
         });
     }
 
-    // Outward bounds can vary across rounding modes. Track the SSE rounding
-    // bits as well on x86, where they can be set independently of x87.
-    const int rounding_mode = std::fegetround();
-#if defined(__SSE2__) && (defined(__x86_64__) || defined(__i386__))
-    const unsigned simd_rounding = _mm_getcsr() & _MM_ROUND_MASK;
-#else
-    constexpr unsigned simd_rounding = 0;
-#endif
-    const auto rounding = std::pair{rounding_mode, simd_rounding};
+    const auto rounding = detail::rounding_configuration();
     if (workspace.cached_cell_ != state ||
-        rounding_mode < 0 || workspace.cached_cell_rounding_ != rounding) {
+        rounding.first < 0 || workspace.cached_cell_rounding_ != rounding) {
         // A failed write may have modified the buffer.
         workspace.cached_cell_ = outside_state;
         auto bounds = grid_->cell_bounds(state, cell);

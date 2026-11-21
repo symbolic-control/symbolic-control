@@ -48,6 +48,12 @@ is still a finite upper bound. Both endpoint buffers contain certified
 closed bounds after a successful return, including for periodic axes
 before normalization.
 
+Axes with at most 64 subdivisions can cache both bounds of each interior
+boundary. These bounds use the same formulas as individual queries. A query
+uses the cache when its rounding configuration matches construction and uses
+the formulas directly otherwise. Storage is bounded per axis and is shared by
+all threads using the grid.
+
 ## Quantization and periodic normalization
 
 Quantization interprets each finite binary64 coordinate as a signed
@@ -58,20 +64,21 @@ at most 2131 bits. A fixed 2144-bit stack integer covers these values.
 Arithmetic on 32-bit words uses 64-bit intermediates for carries,
 borrows, and products. Each operation fits its declared representation.
 
-For a normalized coordinate `z`, the comparison with boundary `j`
-is the integer comparison of `n * (z - L)` with `j * (U - L)` in the
-same units. Binary search finds the owning cell and detects exact
-equality. After a boundary policy selects coordinates, closed-cell
-incidence is checked using the same comparisons, with both end cells
-incident at a periodic seam.
+For a coordinate `z` in the canonical interval, first bound the scaled
+position `n * (z - L) / (U - L)` with outward-rounded operations. An interval
+strictly inside one cell proves its interior ownership. When the bounds
+touch a grid boundary or the interval calculation overflows, compare
+`n * (z - L)` with `j * (U - L)` as integers. Binary search finds the owner
+and detects exact equality. The default cell and the boundary classification
+identify every incident cell, so custom policy choices can be checked without
+repeating coordinate arithmetic.
 
 A wrapped coordinate uses the Euclidean remainder of `x - L` by
-`U - L` in these integer units. Binary long division computes the
-remainder exactly even when a floating-point subtraction of the
-endpoints would overflow. The result is converted back to `Real`
-only if every required bit is representable. Otherwise quantization
-returns `numerical_failure` because the boundary policy interface
-expects an exact canonical observation. Coordinates already in the
-canonical interval are returned directly. The workspace and fixed-size
-integers allow successful grid-bound and quantization calls without
-allocating memory, assuming the supplied policy itself is allocation-free.
+`U - L` in these integer units. Binary long division computes it exactly
+even when a floating-point subtraction of the endpoints would overflow.
+The quantizer classifies that exact offset directly. An unrepresentable
+canonical coordinate is rounded down for the scratch observation. If ownership requires a custom boundary policy,
+every canonical coordinate must be exactly representable for the call to
+proceed. This preserves the policy's ability to test predicates on the exact
+observation. Successful grid-bound and quantization calls need no heap
+allocation when the supplied policy is allocation-free.

@@ -5,9 +5,11 @@
 #include <cstdint>
 #include <limits>
 #include <optional>
+#include <type_traits>
 #include <utility>
 
 #include <symbolic/core/certified_numerics.hpp>
+#include <symbolic/discretization/detail/mixed_radix.hpp>
 
 namespace symbolic {
 namespace detail {
@@ -34,10 +36,19 @@ public:
             significand |= std::uint64_t{1} << 52;
         }
 
+        const unsigned shift = exponent == 0 ? 0 : exponent - 1;
+        const auto first_word = shift / word_bits;
+        const auto bit_shift = shift % word_bits;
+        const auto low = significand << bit_shift;
+
         GridInteger result;
-        result.words_[0] = static_cast<std::uint32_t>(significand);
-        result.words_[1] = static_cast<std::uint32_t>(significand >> word_bits);
-        return result.shift_left(exponent == 0 ? 0 : exponent - 1);
+        result.words_[first_word] = static_cast<std::uint32_t>(low);
+        result.words_[first_word + 1] = static_cast<std::uint32_t>(low >> word_bits);
+        if (bit_shift != 0) {
+            result.words_[first_word + 2] =
+                static_cast<std::uint32_t>(significand >> (64 - bit_shift));
+        }
+        return result;
     }
 
     unsigned bit_width() const noexcept
@@ -123,23 +134,26 @@ public:
         }
     }
 
-    std::optional<Real> as_real(bool negative) const noexcept
+    // Convert a value between finite axis endpoints, rounding toward -infinity.
+    Real as_real_down(bool negative, bool& exact) const noexcept
     {
         const unsigned width = bit_width();
         const unsigned shift = width > 53 ? width - 53 : 0;
-        if (has_bits_below(shift)) {
-            return std::nullopt;
-        }
+        exact = !has_bits_below(shift);
 
-        std::uint64_t significand = 0;
-        for (unsigned i = width; i > shift; --i) {
-            const unsigned bit = i - 1;
-            significand = (significand << 1) |
-                ((words_[bit / word_bits] >> (bit % word_bits)) & 1u);
+        const auto first_word = shift / word_bits;
+        const auto bit_shift = shift % word_bits;
+        const auto low = std::uint64_t{words_[first_word]} |
+            (std::uint64_t{words_[first_word + 1]} << word_bits);
+        std::uint64_t significand = low >> bit_shift;
+        if (bit_shift != 0) {
+            significand |= std::uint64_t{words_[first_word + 2]} << (64 - bit_shift);
         }
         const std::uint64_t exponent = width < 53 ? 0 : shift + 1;
         const std::uint64_t sign = std::uint64_t{negative} << 63;
-        return std::bit_cast<Real>(sign | (exponent << 52) | (significand & fraction_mask));
+        const auto bits = sign | (exponent << 52) | (significand & fraction_mask);
+        // One increment increases the magnitude to the next representable value.
+        return std::bit_cast<Real>(bits + (negative && !exact));
     }
 
 private:
@@ -198,14 +212,65 @@ inline GridInteger grid_distance(Real upper, Real lower) noexcept
     return upper_magnitude + lower_magnitude;
 }
 
-inline std::optional<Real> normalize_grid_coordinate(
+struct GridAxisLocation {
+    CellIndex cell;
+    AxisBoundary boundary;
+};
+
+inline GridAxisLocation locate_exact_grid_offset(
+    const GridInteger& width, const GridInteger& offset, CellIndex subdivisions) noexcept
+{
+    const auto position = offset.scaled(subdivisions);
+    CellIndex first = 0;
+    CellIndex past = subdivisions;
+    // Find the greatest boundary whose scaled value is at most position.
+    while (past - first > 1) {
+        const CellIndex middle = first + (past - first) / 2;
+        const auto order = position <=> width.scaled(middle);
+        if (order == 0) {
+            return {middle, AxisBoundary::internal};
+        }
+        if (order < 0) {
+            past = middle;
+        } else {
+            first = middle;
+        }
+    }
+    return {first, AxisBoundary::none};
+}
+
+// A floating-point enclosure contained strictly inside one cell proves
+// its owner. Exact arithmetic still handles every ambiguous comparison.
+// The coordinate is strictly inside the axis, so its exact offset is positive.
+inline std::optional<CellIndex> certify_grid_interior(
     const GridAxis& axis, Real coordinate) noexcept
 {
-    if (!axis.periodic || (coordinate >= axis.lower && coordinate < axis.upper)) {
-        return coordinate;
+    const Real width_lo = sub_down(axis.upper, axis.lower);
+    const Real width_hi = sub_up(axis.upper, axis.lower);
+    const Real offset_hi = sub_up(coordinate, axis.lower);
+    if (width_lo <= 0 || !std::isfinite(width_hi) || !std::isfinite(offset_hi)) {
+        return std::nullopt;
     }
+
+    const Real offset_lo = sub_down(coordinate, axis.lower);
+    const Real low = mul_down(div_down(offset_lo, width_hi), axis.subdivisions);
+    const Real high = mul_up(div_up(offset_hi, width_lo), axis.subdivisions);
+    if (!(0 < low && low < axis.subdivisions)) {
+        return std::nullopt;
+    }
+    const auto cell = static_cast<CellIndex>(low);
+    if (low > cell && high < cell + 1) {
+        return cell;
+    }
+    return std::nullopt;
+}
+
+inline GridAxisLocation locate_wrapped_grid_coordinate(
+    const GridAxis& axis, Real coordinate, Real& normalized, bool& exact) noexcept
+{
     if (coordinate == axis.upper) {
-        return axis.lower;
+        normalized = axis.lower;
+        return {0, AxisBoundary::periodic_seam};
     }
 
     const auto period = grid_distance(axis.upper, axis.lower);
@@ -214,28 +279,31 @@ inline std::optional<Real> normalize_grid_coordinate(
                                 : grid_distance(coordinate, axis.lower);
     const auto residue = distance.remainder(period);
     if (residue == GridInteger{}) {
-        return axis.lower;
+        normalized = axis.lower;
+        return {0, AxisBoundary::periodic_seam};
     }
 
     const auto offset = below ? period - residue : residue;
     const auto lower = GridInteger::magnitude(axis.lower);
     if (axis.lower >= 0) {
-        return (lower + offset).as_real(false);
+        normalized = (lower + offset).as_real_down(false, exact);
+    } else if (offset < lower) {
+        normalized = (lower - offset).as_real_down(true, exact);
+    } else {
+        normalized = (offset - lower).as_real_down(false, exact);
     }
-    if (offset < lower) {
-        return (lower - offset).as_real(true);
-    }
-    return (offset - lower).as_real(false);
+    return locate_exact_grid_offset(period, offset, axis.subdivisions);
 }
 
-struct GridAxisLocation {
-    CellIndex cell;
-    AxisBoundary boundary;
-};
-
 inline GridAxisLocation locate_grid_coordinate(
-    const GridAxis& axis, Real coordinate) noexcept
+    const GridAxis& axis, Real coordinate, Real& normalized, bool& exact) noexcept
 {
+    exact = true;
+    if (axis.periodic && (coordinate < axis.lower || coordinate >= axis.upper)) {
+        return locate_wrapped_grid_coordinate(axis, coordinate, normalized, exact);
+    }
+
+    normalized = coordinate;
     if (coordinate == axis.lower) {
         return {0, axis.periodic ? AxisBoundary::periodic_seam
                                  : AxisBoundary::nonperiodic_lower};
@@ -246,47 +314,13 @@ inline GridAxisLocation locate_grid_coordinate(
     if (axis.subdivisions == 1) {
         return {0, AxisBoundary::none};
     }
-
-    const auto width = grid_distance(axis.upper, axis.lower);
-    const auto position = grid_distance(coordinate, axis.lower).scaled(axis.subdivisions);
-    CellIndex first = 0;
-    CellIndex past = axis.subdivisions;
-    // The cell starts at the greatest boundary whose scaled value is at most position.
-    while (past - first > 1) {
-        const CellIndex middle = first + (past - first) / 2;
-        const auto boundary = width.scaled(middle);
-        if (position == boundary) {
-            return {middle, AxisBoundary::internal};
-        }
-        if (position < boundary) {
-            past = middle;
-        } else {
-            first = middle;
-        }
+    if (const auto interior = certify_grid_interior(axis, coordinate)) {
+        return {*interior, AxisBoundary::none};
     }
-    return {first, AxisBoundary::none};
-}
-
-inline bool incident_grid_cell(
-    const GridAxis& axis, Real coordinate, AxisBoundary boundary,
-    CellIndex selected) noexcept
-{
-    if (selected >= axis.subdivisions) {
-        return false;
-    }
-    if (boundary == AxisBoundary::periodic_seam) {
-        return selected == 0 || selected == axis.subdivisions - 1;
-    }
-    if (boundary == AxisBoundary::nonperiodic_lower) {
-        return selected == 0;
-    }
-    if (boundary == AxisBoundary::nonperiodic_upper) {
-        return selected == axis.subdivisions - 1;
-    }
-
-    const auto width = grid_distance(axis.upper, axis.lower);
-    const auto position = grid_distance(coordinate, axis.lower).scaled(axis.subdivisions);
-    return width.scaled(selected) <= position && position <= width.scaled(selected + 1);
+    return locate_exact_grid_offset(
+        grid_distance(axis.upper, axis.lower),
+        grid_distance(coordinate, axis.lower),
+        axis.subdivisions);
 }
 
 } // namespace detail
@@ -328,32 +362,49 @@ Result<StateId> Quantizer<BoundaryPolicy>::quantize(
     }
 
     bool on_boundary = false;
+    bool exact_observation = true;
     for (std::size_t i = 0; i < dimension; ++i) {
-        const auto coordinate = detail::normalize_grid_coordinate(axes[i], state[i]);
-        if (!coordinate) {
-            return Quantization::failure({
-                ErrorCode::numerical_failure, operation,
-                "A periodic coordinate has no exact canonical Real representation."
-            });
-        }
-        const auto location = detail::locate_grid_coordinate(axes[i], *coordinate);
-        workspace.normalized_state[i] = *coordinate;
+        bool exact;
+        const auto location = detail::locate_grid_coordinate(
+            axes[i], state[i], workspace.normalized_state[i], exact);
         workspace.coordinates[i] = location.cell;
         workspace.boundaries[i] = location.boundary;
         on_boundary |= location.boundary != AxisBoundary::none;
+        exact_observation &= exact;
     }
 
-    if (on_boundary) {
-        auto resolved = policy_.resolve(
-            *grid_, workspace.normalized_state, workspace.boundaries, workspace.coordinates);
-        if (!resolved) {
-            return Quantization::failure(std::move(resolved).error());
-        }
+    if constexpr (!std::is_same_v<BoundaryPolicy, HalfOpenBoundaryPolicy>) {
+        if (on_boundary) {
+            if (!exact_observation) {
+                return Quantization::failure({
+                    ErrorCode::numerical_failure, operation,
+                    "The boundary policy requires an exactly representable normalized state."
+                });
+            }
 
-        for (std::size_t i = 0; i < dimension; ++i) {
-            if (!detail::incident_grid_cell(
-                    axes[i], workspace.normalized_state[i],
-                    workspace.boundaries[i], workspace.coordinates[i])) {
+            // Remember the default cell without allocating another coordinate buffer.
+            auto default_id = grid_->encode(workspace.coordinates);
+            if (!default_id) {
+                return default_id;
+            }
+            auto resolved = policy_.resolve(
+                *grid_, workspace.normalized_state, workspace.boundaries, workspace.coordinates);
+            if (!resolved) {
+                return Quantization::failure(std::move(resolved).error());
+            }
+
+            std::uint64_t remaining = default_id.value().value - 1;
+            for (std::size_t i = 0; i < dimension; ++i) {
+                const auto subdivisions = axes[i].subdivisions;
+                const auto original = detail::take_mixed_radix_digit(
+                    remaining, std::uint64_t{subdivisions});
+                const auto selected = workspace.coordinates[i];
+                const auto boundary = workspace.boundaries[i];
+                if (selected == original ||
+                    (boundary == AxisBoundary::internal && selected == original - 1) ||
+                    (boundary == AxisBoundary::periodic_seam && selected == subdivisions - 1)) {
+                    continue;
+                }
                 return Quantization::failure({
                     ErrorCode::internal_invariant_violation, operation,
                     "The boundary policy selected a cell not incident to the observation."

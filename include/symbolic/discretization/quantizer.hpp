@@ -36,12 +36,19 @@ enum class AxisBoundary : std::uint8_t {
  * Every span must contain exactly grid.dimension() elements.
  * Buffers must not overlap each other or the input state.
  *
- * @note Contents are scratch data and are unspecified after failure.
+ * @note Contents are scratch data and are unspecified after failure or
+ *       outside_state.
  * @note Concurrent calls must use separate workspace storage.
  * @note This structure does not allocate or validate storage.
  */
 struct QuantizationWorkspace {
-    /** @brief Storage for the periodically normalized state. */
+    /**
+     * @brief Storage for the periodically normalized state.
+     *
+     * The quantizer rounds an unrepresentable wrapped coordinate down to
+     * a canonical Real for this scratch buffer. Cell ownership and boundary
+     * classifications refer to the exact coordinate.
+     */
     VectorView normalized_state;
 
     /** @brief Storage for zero-based cell coordinates. */
@@ -200,6 +207,10 @@ public:
      * Classification refers to exact grid boundaries, not conservative
      * bounds returned by UniformGrid::cell_bounds(). Arbitrary epsilon
      * tolerances must not determine ownership.
+     *
+     * Custom boundary policies receive exact normalized observations.
+     * If a custom policy must resolve ownership and any wrapped coordinate
+     * is unrepresentable, the quantizer reports numerical_failure.
      *
      * Reported errors include:
      * - ErrorCode::dimension_mismatch for incorrect span sizes.

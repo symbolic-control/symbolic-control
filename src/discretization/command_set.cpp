@@ -1,11 +1,13 @@
 #include <symbolic/discretization/command_set.hpp>
 
 #include <algorithm>
-#include <cmath>
 #include <limits>
 #include <new>
 #include <stdexcept>
 #include <utility>
+
+#include <symbolic/core/certified_numerics.hpp>
+#include <symbolic/discretization/detail/mixed_radix.hpp>
 
 namespace symbolic {
 
@@ -35,6 +37,13 @@ Result<CartesianCommandSet> CartesianCommandSet::create(
         return Creation::failure({
             ErrorCode::arithmetic_overflow, operation,
             "The number of coordinate offsets cannot be represented."
+        });
+    }
+
+    if (!has_gradual_underflow()) {
+        return Creation::failure({
+            ErrorCode::numerical_failure, operation,
+            "Command validation requires gradual floating-point underflow."
         });
     }
 
@@ -72,21 +81,28 @@ Result<CartesianCommandSet> CartesianCommandSet::create(
         offsets.push_back(0);
 
         for (ConstVectorView axis : coordinate_values) {
-            if (!std::all_of(axis.begin(), axis.end(), [](Real value) {
-                    return std::isfinite(value);
-                })) {
+            if (!all_finite(axis)) {
                 return Creation::failure({
                     ErrorCode::invalid_argument, operation,
                     "Command values must be finite."
                 });
             }
 
-            // Sort only the scratch copy to preserve the supplied ID order.
-            if (axis.size() > 1) {
-                sorted_axis.assign(axis.begin(), axis.end());
-                std::sort(sorted_axis.begin(), sorted_axis.end());
-                if (std::adjacent_find(sorted_axis.begin(), sorted_axis.end()) !=
-                    sorted_axis.end()) {
+            const auto unordered = std::adjacent_find(
+                axis.begin(), axis.end(), [](Real first, Real second) {
+                    return first >= second;
+                });
+            if (unordered != axis.end()) {
+                // Strictly increasing axes need no scratch copy. For the
+                // remaining axes, preserve the supplied command ID order.
+                bool duplicate = *unordered == *(unordered + 1);
+                if (!duplicate) {
+                    sorted_axis.assign(axis.begin(), axis.end());
+                    std::sort(sorted_axis.begin(), sorted_axis.end());
+                    duplicate = std::adjacent_find(sorted_axis.begin(), sorted_axis.end()) !=
+                        sorted_axis.end();
+                }
+                if (duplicate) {
                     return Creation::failure({
                         ErrorCode::invalid_argument, operation,
                         "Command values within an axis must be distinct."
@@ -131,14 +147,12 @@ Result<void> CartesianCommandSet::command(
         });
     }
 
-    std::uint64_t remaining = id.value - 1;
-    for (std::size_t i = 0; i < dimension(); ++i) {
-        const std::size_t start = offsets_[i];
-        const std::size_t size = offsets_[i + 1] - start;
-        const auto coordinate = static_cast<std::size_t>(remaining % size);
-        output[i] = values_[start + coordinate];
-        remaining /= size;
-    }
+    detail::decode_mixed_radix(
+        id.value - 1, command_count_, dimension(),
+        [this](std::size_t i) { return offsets_[i + 1] - offsets_[i]; },
+        [this, output](std::size_t i, std::uint64_t digit) {
+            output[i] = values_[offsets_[i] + static_cast<std::size_t>(digit)];
+        });
     return Result<void>::success();
 }
 
