@@ -1,10 +1,13 @@
 #include <symbolic/discretization/uniform_grid.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
 #include <new>
 #include <stdexcept>
 #include <utility>
+
+#include <symbolic/core/certified_numerics.hpp>
 
 namespace symbolic {
 
@@ -159,4 +162,63 @@ Result<void> UniformGrid::decode(
     return Result<void>::success();
 }
 
-} 
+Result<void> UniformGrid::cell_bounds(
+    StateId state,
+    MutableBoxView output) const
+{
+    constexpr auto operation = "UniformGrid::cell_bounds";
+    if (output.lower.size() != dimension() ||
+        output.upper.size() != dimension()) {
+        return Result<void>::failure({
+            ErrorCode::dimension_mismatch, operation,
+            "Both output sizes must match the grid dimension."
+        });
+    }
+    if (state.value == 0 || state.value > cell_count_) {
+        return Result<void>::failure({
+            ErrorCode::invalid_identifier, operation,
+            "The identifier does not designate an ordinary grid cell."
+        });
+    }
+    if (!has_gradual_underflow()) {
+        return Result<void>::failure({
+            ErrorCode::numerical_failure, operation,
+            "Cell bounds require gradual floating-point underflow."
+        });
+    }
+
+    std::uint64_t remaining = state.value - 1;
+    for (std::size_t i = 0; i < dimension(); ++i) {
+        const GridAxis& axis = axes_[i];
+        const auto lower_index = static_cast<CellIndex>(remaining % axis.subdivisions);
+        const CellIndex upper_index = lower_index + 1;
+        remaining /= axis.subdivisions;
+
+        const auto subdivisions = static_cast<Real>(axis.subdivisions);
+        Real lower = axis.lower;
+        if (lower_index != 0) {
+            const Real width = sub_down(axis.upper, axis.lower);
+            const Real fraction = div_down(static_cast<Real>(lower_index), subdivisions);
+            lower = std::max(axis.lower, add_down(axis.lower, mul_down(width, fraction)));
+        }
+
+        Real upper = axis.upper;
+        if (upper_index != axis.subdivisions) {
+            const Real width = sub_up(axis.upper, axis.lower);
+            if (std::isfinite(width)) {
+                const Real fraction = div_up(static_cast<Real>(upper_index), subdivisions);
+                const Real offset = mul_up(width, fraction);
+                if (std::isfinite(offset)) {
+                    upper = std::min(axis.upper, add_up(axis.lower, offset));
+                }
+            }
+            // The domain endpoint remains a certified upper bound after overflow.
+        }
+
+        output.lower[i] = lower;
+        output.upper[i] = upper;
+    }
+    return Result<void>::success();
+}
+
+} // namespace symbolic
