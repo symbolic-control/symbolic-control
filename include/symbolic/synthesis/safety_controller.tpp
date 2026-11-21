@@ -102,21 +102,13 @@ Result<void> validate_safety_synthesis(
     return Result<void>::success();
 }
 
-} // namespace detail
-
 template<class Provider, class Builder>
-    requires PredecessorProvider<Provider>
-          && CommandWitnessProvider<Provider>
-          && PolicyBuilder<Builder>
-          && std::move_constructible<Builder>
-          && std::same_as<
-                 typename Provider::Set,
-                 typename Builder::Set>
 [[nodiscard]]
-Result<typename Builder::Policy> synthesize_safety_controller(
+Result<typename Builder::Policy> synthesize_safety_controller_impl(
     const Provider& provider,
     const typename Provider::Set& safe,
-    Builder builder)
+    Builder& builder,
+    SafetyWitnessStorage storage)
 {
     using Policy = typename Builder::Policy;
     using Set = typename Provider::Set;
@@ -156,6 +148,44 @@ Result<typename Builder::Policy> synthesize_safety_controller(
         }
         return recorded;
     };
+
+    if (storage == SafetyWitnessStorage::reuse_builder) {
+        const auto write_witness = WitnessWithoutOutputAccess{record_witness};
+        if constexpr (requires(const Set& current, Set& next, Workspace& workspace) {
+            { builder.clear_decisions() } noexcept -> std::same_as<void>;
+            {
+                provider.compute_with_witnesses(current, current, next, workspace, write_witness)
+            } -> std::same_as<Result<void>>;
+        }) {
+            bool first_pass = true;
+            auto domain = compute_safety_fixed_point(
+                provider, safe,
+                [&](const Set& current, Set& next, Workspace& workspace) {
+                    if (!std::exchange(first_pass, false)) {
+                        builder.clear_decisions();
+                    }
+                    return provider.compute_with_witnesses(
+                        current, current, next, workspace, write_witness);
+                });
+            if (!domain) {
+                return propagate(std::move(domain).error(), "computing the safety winning domain");
+            }
+            return std::move(builder).finish(domain.value());
+        } else {
+            return Result<Policy>::failure({
+                ErrorCode::unsupported_configuration,
+                "synthesize_safety_controller",
+                "Builder reuse requires clear_decisions() and a predecessor that emits witnesses."
+            });
+        }
+    }
+    if (storage != SafetyWitnessStorage::buffered) {
+        return Result<Policy>::failure({
+            ErrorCode::invalid_argument,
+            "synthesize_safety_controller",
+            "Unknown safety witness storage."
+        });
+    }
 
     std::vector<std::pair<StateId, CommandId>> witnesses;
     const auto collect_witness = [&witnesses](StateId state, CommandId command) {
@@ -262,6 +292,42 @@ Result<typename Builder::Policy> synthesize_safety_controller(
     // The resulting policy must own its decisions independently
     // of this temporary winning-domain object.
     return std::move(builder).finish(domain);
+}
+
+} // namespace detail
+
+template<class Provider, class Builder>
+    requires PredecessorProvider<Provider>
+          && CommandWitnessProvider<Provider>
+          && PolicyBuilder<Builder>
+          && std::move_constructible<Builder>
+          && std::same_as<
+                 typename Provider::Set,
+                 typename Builder::Set>
+Result<typename Builder::Policy> synthesize_safety_controller(
+    const Provider& provider,
+    const typename Provider::Set& safe,
+    Builder builder)
+{
+    return detail::synthesize_safety_controller_impl(
+        provider, safe, builder, SafetyWitnessStorage::buffered);
+}
+
+template<class Provider, class Builder>
+    requires PredecessorProvider<Provider>
+          && CommandWitnessProvider<Provider>
+          && PolicyBuilder<Builder>
+          && std::move_constructible<Builder>
+          && std::same_as<
+                 typename Provider::Set,
+                 typename Builder::Set>
+Result<typename Builder::Policy> synthesize_safety_controller(
+    const Provider& provider,
+    const typename Provider::Set& safe,
+    Builder builder,
+    SafetyWitnessStorage storage)
+{
+    return detail::synthesize_safety_controller_impl(provider, safe, builder, storage);
 }
 
 } // namespace symbolic

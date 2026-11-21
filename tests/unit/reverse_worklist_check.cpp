@@ -320,9 +320,22 @@ void safety_checks() {
     check(value(witnessed.winning_domain().equals(expected_domain)),
           "Unexpected converged safety domain");
 
+    const auto expected_starts = graph.starts;
+    graph.starts = {};
+    graph.workspace_calls = 0;
+    const auto reused = value(synthesize_safety_controller(
+        predecessor, safe, builder(safe), SafetyWitnessStorage::reuse_builder));
+    check_same_policy(witnessed, reused);
+    check(graph.starts == expected_starts && graph.workspace_calls == 1,
+          "Reusing builder storage changed the transition queries");
+
     graph.starts = {};
     graph.workspace_calls = 0;
     const WithoutWitnesses plain(predecessor);
+    const auto unsupported = synthesize_safety_controller(
+        plain, safe, builder(safe), SafetyWitnessStorage::reuse_builder);
+    check(!unsupported && unsupported.error().code == ErrorCode::unsupported_configuration,
+          "Builder reuse silently fell back for a provider without witnesses");
     const auto fallback = value(synthesize_safety_controller(plain, safe, builder(safe)));
     check(graph.workspace_calls == 2, "Fallback skipped final witness extraction");
     check_same_policy(witnessed, fallback);
@@ -363,6 +376,8 @@ void exhaustive_checks() {
                 predecessor, admissible, builder(admissible)));
             check_same_policy(safety, value(synthesize_safety_controller_worklist(
                 graph, admissible, builder(admissible), ample_budget)));
+            check_same_policy(safety, value(synthesize_safety_controller(
+                predecessor, admissible, builder(admissible), SafetyWitnessStorage::reuse_builder)));
 
             for (std::uint64_t goals = 0; goals < 8; ++goals) {
                 const auto target = make_set(universe, goals);
@@ -386,7 +401,7 @@ int main() {
         safety_checks();
         exhaustive_checks();
         std::cout << "Reverse worklist and safety witness checks passed"
-                  << " (131,072 reachability and 16,384 safety policy comparisons)\n";
+                  << " (131,072 reachability cases and 16,384 safety cases)\n";
     } catch (const std::exception& error) {
         std::cerr << "FAIL: " << error.what() << '\n';
         return 1;

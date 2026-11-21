@@ -191,6 +191,12 @@ Result<void> DensePolicyBuilder::mark_terminal(const Set& states)
     return recorded_domain_.assign_union(recorded_domain_, states);
 }
 
+void DensePolicyBuilder::clear_decisions() noexcept
+{
+    recorded_domain_.clear();
+    commands_.clear();
+}
+
 Result<DensePolicyBuilder::Policy> DensePolicyBuilder::finish(
     const Set& expected_domain) &&
 {

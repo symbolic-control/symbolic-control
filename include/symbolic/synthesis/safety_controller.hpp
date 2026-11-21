@@ -17,6 +17,12 @@
 
 namespace symbolic {
 
+/** @brief Storage used for command witnesses in on-demand safety synthesis. */
+enum class SafetyWitnessStorage {
+    buffered,      ///< Store state and command pairs for the current pass.
+    reuse_builder  ///< Write each pass into the policy builder's existing storage.
+};
+
 /**
  * @brief Synthesizes a controller for the maximal symbolic safety domain.
  *
@@ -122,6 +128,32 @@ Result<typename Builder::Policy> synthesize_safety_controller(
     const Provider& provider,
     const typename Provider::Set& safe,
     Builder builder);
+
+/**
+ * @brief Synthesizes the same safety policy with selectable witness storage.
+ *
+ * @param storage Use buffered for the default path. Reusing the builder
+ *        clears it between passes and finalizes only the converged pass.
+ *
+ * Reuse requires a provider with compute_with_witnesses() and a builder
+ * with a noexcept clear_decisions() operation that discards all recorded
+ * decisions and preserves its configuration. Unsupported requests return
+ * ErrorCode::unsupported_configuration.
+ */
+template<class Provider, class Builder>
+    requires PredecessorProvider<Provider>
+          && CommandWitnessProvider<Provider>
+          && PolicyBuilder<Builder>
+          && std::move_constructible<Builder>
+          && std::same_as<
+                 typename Provider::Set,
+                 typename Builder::Set>
+[[nodiscard]]
+Result<typename Builder::Policy> synthesize_safety_controller(
+    const Provider& provider,
+    const typename Provider::Set& safe,
+    Builder builder,
+    SafetyWitnessStorage storage);
 
 /**
  * @brief Synthesizes safety using a reverse index and a removal worklist.

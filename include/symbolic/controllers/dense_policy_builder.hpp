@@ -24,7 +24,7 @@ namespace symbolic {
  * - Terminal state: membership bit set, command zero.
  * - Controlled state: membership bit set, valid nonzero command.
  *
- * Each state may receive exactly one decision.
+ * Within a recording pass, each state may receive exactly one decision.
  * outside_state always remains unrecorded.
  *
  * @note Owns its recorded domain and command table.
@@ -154,6 +154,14 @@ public:
      */
     [[nodiscard]]
     Result<void> mark_terminal(const Set& states);
+
+    /**
+     * @brief Clears all command and terminal decisions, reusing storage.
+     *
+     * The state universe and command interpretation are preserved.
+     * Does not allocate. Cost is linear in the table size.
+     */
+    void clear_decisions() noexcept;
 
     /**
      * @brief Validates completeness and transfers storage into a policy.

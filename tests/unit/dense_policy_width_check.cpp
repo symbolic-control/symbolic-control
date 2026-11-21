@@ -69,6 +69,11 @@ void check_width_boundaries() {
                   "Policy narrowed a command before validating it");
         }
 
+        value(builder.record_command(StateId{2}, CommandId{command_count}));
+        value(builder.record_command(StateId{3}, CommandId{command_count}));
+        builder.clear_decisions();
+        check(value(builder.recorded_domain().is_empty()), "Clearing left recorded decisions");
+
         value(builder.record_command(StateId{1}, CommandId{command_count}));
         value(builder.mark_terminal(terminals));
         check_policy(value(std::move(builder).finish(domain)), command_count);

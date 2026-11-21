@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -85,6 +86,12 @@ public:
         std::visit([index, command](auto& entries) {
             using Entry = typename std::remove_reference_t<decltype(entries)>::value_type;
             entries[index] = static_cast<Entry>(command.value);
+        }, entries_);
+    }
+
+    void clear() noexcept {
+        std::visit([](auto& entries) {
+            std::fill(entries.begin(), entries.end(), 0);
         }, entries_);
     }
 
