@@ -39,15 +39,23 @@ struct ApplyCommand {
  */
 struct TargetReached {};
 
+/** @brief Why an execution stopped outside a policy's guarantee. */
+enum class OutsideReason {
+    outside_winning_domain, ///< The symbolic state lies outside the winning domain.
+    outside_physical_domain, ///< The observation quantized to state zero.
+    inadmissible, ///< The physical state violates the task's admissibility set.
+    automaton_rejected ///< The consumed label led to the declared rejecting sink.
+};
+
 /**
  * @brief Reports that this policy provides no guarantee at this state.
  *
- * No command is issued.
- *
- * This does not prove that the concrete control problem is
- * unsolvable from the corresponding concrete state.
+ * No command is issued. Execution adapters specify the reason when
+ * they detect an exit or rejection before consulting the policy.
  */
-struct OutsideWinningDomain {};
+struct OutsideWinningDomain {
+    OutsideReason reason = OutsideReason::outside_winning_domain;
+};
 
 /**
  * @brief Successful outcome of a policy query.

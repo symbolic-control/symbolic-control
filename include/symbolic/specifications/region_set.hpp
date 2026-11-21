@@ -155,3 +155,5 @@ Result<RegionSetResult<typename Classifier::Set>> build_region_set(
     RegionSetMode mode = RegionSetMode::require_exact);
 
 } // namespace symbolic
+
+#include <symbolic/specifications/region_set.tpp>

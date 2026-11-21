@@ -98,6 +98,7 @@ struct ProductSpecification {
  *
  * Failure behavior:
  * - Inconsistent counts produce ErrorCode::dimension_mismatch.
+ * - A detected shared universe produces ErrorCode::incompatible_configuration.
  * - outside_state in physical_admissible produces
  *   ErrorCode::invalid_argument.
  * - Set, automaton, and encoding errors are propagated.
@@ -125,3 +126,5 @@ Result<ProductSpecification<ProductSet>> make_product_specification(
     const ProductSet& product_universe);
 
 } // namespace symbolic
+
+#include <symbolic/specifications/product_specification.tpp>

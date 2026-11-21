@@ -55,8 +55,9 @@ struct AutomatonControllerMemory {
  *
  *     delta(previous_memory, label(physical_state))
  *
- * The resulting product state is queried in the synthesized policy.
- * A selected command is decoded into command_output.
+ * If the new memory enters the rejecting sink, execution reports rejection.
+ * Otherwise, the resulting product state is queried in the synthesized policy
+ * and any selected command is decoded into command_output.
  *
  * @tparam BoundaryPolicy Boundary ownership policy used by the quantizer.
  * @tparam Labeler Certified physical-cell labeler.
@@ -105,7 +106,8 @@ struct AutomatonControllerMemory {
  * Quantize the observation first.
  *
  * If it maps to outside_state or is not in physical_admissible, return
- * OutsideWinningDomain without consuming a label or modifying memory.
+ * OutsideWinningDomain with reason outside_physical_domain or inadmissible,
+ * respectively, without consuming a label or modifying memory.
  *
  * Physical admissibility is checked before automaton acceptance.
  *
@@ -119,16 +121,17 @@ struct AutomatonControllerMemory {
  * No label is consumed for outside_state.
  *
  * @par Policy evaluation
- * Query the product policy after consuming the current label locally.
- *
- * OutsideWinningDomain leaves memory unchanged.
+ * A candidate memory equal to the rejecting sink returns
+ * OutsideWinningDomain with reason automaton_rejected. Otherwise, query
+ * the product policy. OutsideWinningDomain leaves memory unchanged.
  *
  * ApplyCommand decodes the selected command and then commits the new
  * automaton state.
  *
  * TargetReached commits the new automaton state and sets completed.
- * A terminal decision must correspond to an accepting automaton state;
- * an inconsistent terminal decision is an internal_invariant_violation.
+ * A terminal decision must correspond to an accepting automaton state.
+ * An action at an accepting state or termination at a nonaccepting state
+ * is an internal_invariant_violation.
  *
  * @par Transactional memory
  * On any failure, memory is unchanged.
@@ -178,3 +181,5 @@ Result<PolicyDecision> evaluate_automaton_feedback(
     VectorView command_output);
 
 } // namespace symbolic
+
+#include <symbolic/controllers/automaton_controller.tpp>

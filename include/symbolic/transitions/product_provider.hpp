@@ -272,3 +272,5 @@ private:
 };
 
 } // namespace symbolic
+
+#include <symbolic/transitions/product_provider.tpp>

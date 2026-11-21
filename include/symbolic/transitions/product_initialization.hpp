@@ -93,3 +93,5 @@ Result<StateId> initialize_product_state(
     typename Labeler::Workspace& workspace);
 
 } // namespace symbolic
+
+#include <symbolic/transitions/product_initialization.tpp>

@@ -112,3 +112,5 @@ Result<typename Labeler::Set> compute_initial_domain(
     const ProductSet& product_winning);
 
 } // namespace symbolic
+
+#include <symbolic/synthesis/initial_domain.tpp>

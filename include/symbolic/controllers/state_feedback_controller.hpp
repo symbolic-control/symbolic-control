@@ -57,8 +57,8 @@ namespace symbolic {
  * internal_invariant_violation.
  *
  * @par Outside observations
- * A successfully quantized outside_state returns OutsideWinningDomain.
- * No command is decoded.
+ * A successfully quantized outside_state returns OutsideWinningDomain with
+ * reason outside_physical_domain before consulting the policy.
  *
  * @par Output validity
  * command_output contains a valid command only when this function
@@ -89,3 +89,5 @@ Result<PolicyDecision> evaluate_state_feedback(
     VectorView command_output);
 
 } // namespace symbolic
+
+#include <symbolic/controllers/state_feedback_controller.tpp>
