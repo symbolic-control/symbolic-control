@@ -1,9 +1,13 @@
 #include <symbolic/abstraction/box_successors.hpp>
+#include <symbolic/core/certified_numerics.hpp>
 #include <symbolic/reachability/bounded_derivative.hpp>
 #include <symbolic/reachability/monotone.hpp>
 #include <symbolic/transitions/box_successor_cursor.hpp>
 
 #include <array>
+#include <bit>
+#include <cfenv>
+#include <cmath>
 #include <cstdint>
 #include <iostream>
 #include <limits>
@@ -26,6 +30,42 @@ T value(Result<T> result) {
         throw std::runtime_error(result.error().operation + " " + result.error().message);
     }
     return std::move(result).value();
+}
+
+void check_outward_steps() {
+    constexpr auto infinity = std::numeric_limits<Real>::infinity();
+    constexpr auto maximum = std::numeric_limits<Real>::max();
+    constexpr auto normal = std::numeric_limits<Real>::min();
+    constexpr auto tiny = std::numeric_limits<Real>::denorm_min();
+    const auto largest_subnormal = std::nextafter(normal, Real{0});
+    const std::array endpoints{
+        -infinity, -maximum, -2.0, -1.0, -normal, -largest_subnormal, -tiny,
+        -0.0, 0.0, tiny, largest_subnormal, normal, 1.0, 2.0, maximum, infinity,
+        std::numeric_limits<Real>::quiet_NaN()
+    };
+    const auto same = [](Real actual, Real expected) {
+        return std::isnan(expected) ? std::isnan(actual)
+            : std::bit_cast<std::uint64_t>(actual) == std::bit_cast<std::uint64_t>(expected);
+    };
+    const auto check_value = [&](Real input) {
+        check(same(step_up(input), std::nextafter(input, infinity)) &&
+                  same(step_down(input), std::nextafter(input, -infinity)),
+              "Outward step differs from nextafter");
+    };
+
+    const auto saved_rounding = std::fegetround();
+    for (const int rounding : {FE_TONEAREST, FE_UPWARD, FE_DOWNWARD, FE_TOWARDZERO}) {
+        check(std::fesetround(rounding) == 0, "Could not set test rounding");
+        for (const auto input : endpoints) {
+            check_value(input);
+        }
+        std::uint64_t bits = 1;
+        for (unsigned i = 0; i < 8192; ++i) {
+            bits = bits * 6364136223846793005ULL + 1;
+            check_value(std::bit_cast<Real>(bits));
+        }
+    }
+    check(std::fesetround(saved_rounding) == 0, "Could not restore rounding");
 }
 
 bool contains(const AxisSuccessors& axis, CellIndex cell) {
@@ -261,6 +301,7 @@ int main() {
     try {
         check_affine_enclosures();
         check_zero_contributions();
+        check_outward_steps();
         check_box_mapper();
         check_extreme_box_mapping();
         std::cout << "Certified enclosure and successor mapping checks passed\n";

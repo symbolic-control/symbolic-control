@@ -163,7 +163,7 @@ public:
      * @brief Constructs a successful result without a payload.
      * @return A result containing no error.
      */
-    static Result success() {
+    static Result success() noexcept {
         return Result(std::nullopt);
     }
 
@@ -243,9 +243,11 @@ public:
     }
 
 private:
-    /// Constructs success from an empty optional, or failure from an error.
-    explicit Result(std::optional<Error> error)
-        : error_(std::move(error)) {}
+    /// Constructs the selected state directly in its storage.
+    explicit Result(std::nullopt_t) noexcept : error_(std::nullopt) {}
+
+    explicit Result(Error&& error)
+        : error_(std::in_place, std::move(error)) {}
 
     std::optional<Error> error_; ///< Empty on success; engaged on failure.
 };

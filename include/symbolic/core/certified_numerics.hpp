@@ -8,10 +8,12 @@
 
 #pragma once
 
+#include <bit>
 #include <cfenv>
 #include <cfloat>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <limits>
 #include <utility>
 
@@ -72,6 +74,37 @@ inline std::pair<int, unsigned> rounding_configuration() noexcept
 #endif
 }
 
+template<bool Up, class Float>
+[[nodiscard]]
+inline Float step_toward_infinity(Float value) noexcept
+{
+    if constexpr (sizeof(Float) == sizeof(std::uint64_t) &&
+                  std::numeric_limits<Float>::is_iec559 &&
+                  std::numeric_limits<Float>::radix == 2 &&
+                  std::numeric_limits<Float>::digits == 53 &&
+                  std::numeric_limits<Float>::min_exponent == -1021 &&
+                  std::numeric_limits<Float>::max_exponent == 1024) {
+        if constexpr (std::bit_cast<std::uint64_t>(Float{1}) == 0x3ff0000000000000ULL) {
+            constexpr auto sign = std::uint64_t{1} << 63;
+            constexpr std::uint64_t exponent = 0x7ff0000000000000ULL;
+            const auto bits = std::bit_cast<std::uint64_t>(value);
+            // The bit pattern increases with magnitude for normal numbers.
+            const bool decrement = ((bits & sign) != 0) == Up;
+            const auto adjacent = decrement ? bits - 1 : bits + 1;
+            const auto from_exponent = bits & exponent;
+            const auto to_exponent = adjacent & exponent;
+            if (from_exponent != 0 && from_exponent != exponent &&
+                to_exponent != 0 && to_exponent != exponent) {
+                return std::bit_cast<Float>(adjacent);
+            }
+        }
+    }
+
+    // Preserve the standard operation's behavior on all exceptional steps.
+    constexpr auto infinity = std::numeric_limits<Float>::infinity();
+    return std::nextafter(value, Up ? infinity : -infinity);
+}
+
 } // namespace detail
 
 /**
@@ -110,14 +143,14 @@ inline std::pair<int, unsigned> rounding_configuration() noexcept
 [[nodiscard]]
 inline Real step_up(Real value) noexcept
 {
-    return std::nextafter(value, std::numeric_limits<Real>::infinity());
+    return detail::step_toward_infinity<true>(value);
 }
 
 /** @brief Returns the next representable value below value. */
 [[nodiscard]]
 inline Real step_down(Real value) noexcept
 {
-    return std::nextafter(value, -std::numeric_limits<Real>::infinity());
+    return detail::step_toward_infinity<false>(value);
 }
 
 /** @brief Returns an upper bound on the exact value of a + b. */

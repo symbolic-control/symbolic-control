@@ -8,6 +8,7 @@
 #include <concepts>
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <type_traits>
 #include <vector>
 
@@ -49,8 +50,9 @@ public:
     /**
      * @brief Reusable storage and state for one traversal.
      *
-     * Contains the underlying transition workspace, an owned copy
-     * of the compact axis ranges, and current traversal coordinates.
+     * Contains the underlying transition workspace and current traversal
+     * coordinates. A started cursor borrows the compact axis ranges from
+     * the nested workspace's vector storage, which survives move construction.
      *
      * @note Compatible only with the adapter instance that created it.
      * @note Each concurrent traversal requires separate workspace.
@@ -80,8 +82,8 @@ public:
         const BoxSuccessorCursor* owner_;
         typename Transitions::Workspace transition_workspace_;
 
-        // Owned ranges avoid retaining a view into nested workspace.
-        std::vector<AxisSuccessors> axes_;
+        // The nested workspace owns these ranges until the next start().
+        std::span<const AxisSuccessors> axes_;
 
         // Coordinates of the next ordinary successor to yield.
         std::vector<CellIndex> coordinates_;
@@ -149,7 +151,6 @@ public:
      * @brief Creates storage for repeated transition traversals.
      *
      * Creates the nested transition workspace and allocates:
-     * - One AxisSuccessors entry per dimension.
      * - One CellIndex per dimension.
      * - One mixed-radix stride per dimension.
      * - One interval-selection index per dimension.
@@ -178,7 +179,7 @@ public:
      * - Validate workspace compatibility and identifiers.
      * - Invalidate any previous query in this workspace.
      * - Obtain compact successors from the underlying provider.
-     * - Validate and copy their axis ranges into owned storage.
+     * - Validate and borrow the axis ranges from the nested workspace.
      * - Initialize coordinates to the first active interval endpoints.
      * - Record whether outside_state must be yielded.
      * - Mark the new cursor valid.

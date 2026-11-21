@@ -21,21 +21,11 @@
 #include <symbolic/core/error.hpp>
 #include <symbolic/core/ids.hpp>
 #include <symbolic/core/result.hpp>
+#include <symbolic/sets/detail/packed_state_set_word_writer.hpp>
 
 namespace symbolic {
 
 namespace detail {
-
-struct PackedStateSetWordWriter {
-    // The caller validates the index and constructs bits from valid states.
-    static void write(
-        PackedStateSet& set,
-        std::size_t index,
-        PackedStateSet::Word bits) noexcept
-    {
-        set.words_[index] = bits;
-    }
-};
 
 struct IgnoreWitness {
     Result<void> operator()(StateId, CommandId) const {

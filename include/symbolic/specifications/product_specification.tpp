@@ -1,9 +1,11 @@
 #pragma once
 
+#include <concepts>
 #include <cstdint>
 #include <string>
 #include <utility>
 
+#include <symbolic/sets/detail/packed_state_set_word_writer.hpp>
 #include <symbolic/sets/detail/visit_ordinary_members.hpp>
 #include <symbolic/specifications/product_specification.hpp>
 
@@ -82,20 +84,30 @@ Result<ProductSpecification<ProductSet>> make_product_specification(
                 return Output::failure(std::move(first).error());
             }
             const auto offset = first.value().value - 1;
-            auto lifted = detail::visit_ordinary_members(physical_admissible,
-                [&](StateId physical) -> Result<void> {
-                    const StateId product{offset + physical.value};
-                    auto included = admissible.value().set(product, true);
-                    if (!included || !accepting.value()) {
-                        return included;
-                    }
-                    return target.value().set(product, true);
-                });
-            if (!lifted) {
-                auto error = std::move(lifted).error();
-                error.message += " [make_product_specification: lifting automaton state " +
-                    std::to_string(id) + "]";
-                return Output::failure(std::move(error));
+            if constexpr (std::same_as<PhysicalSet, PackedStateSet> &&
+                          std::same_as<ProductSet, PackedStateSet>) {
+                detail::PackedStateSetWordWriter::add_shifted(
+                    admissible.value(), physical_admissible, offset);
+                if (accepting.value()) {
+                    detail::PackedStateSetWordWriter::add_shifted(
+                        target.value(), physical_admissible, offset);
+                }
+            } else {
+                auto lifted = detail::visit_ordinary_members(physical_admissible,
+                    [&](StateId physical) -> Result<void> {
+                        const StateId product{offset + physical.value};
+                        auto included = admissible.value().set(product, true);
+                        if (!included || !accepting.value()) {
+                            return included;
+                        }
+                        return target.value().set(product, true);
+                    });
+                if (!lifted) {
+                    auto error = std::move(lifted).error();
+                    error.message += " [make_product_specification: lifting automaton state " +
+                        std::to_string(id) + "]";
+                    return Output::failure(std::move(error));
+                }
             }
         }
     }

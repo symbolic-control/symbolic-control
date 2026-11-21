@@ -51,12 +51,18 @@ struct Graph {
     mutable std::array<std::array<std::size_t, 2>, States + 1> starts{};
     mutable std::size_t workspace_calls{};
     std::optional<std::pair<StateId, CommandId>> failed_query;
+    bool fail_workspace = false;
 
     std::uint64_t ordinary_state_count() const noexcept { return States; }
     std::uint64_t command_count() const noexcept { return 2; }
 
     Result<Workspace> make_workspace() const {
         ++workspace_calls;
+        if (fail_workspace) {
+            return Result<Workspace>::failure({
+                ErrorCode::backend_failure, "Graph::make_workspace", "Injected workspace failure"
+            });
+        }
         return Result<Workspace>::success({});
     }
 
@@ -275,6 +281,24 @@ void reachability_witness_checks() {
     check_same_policy(witnessed, fallback);
 }
 
+void empty_safety_checks() {
+    const auto empty = value(PackedStateSet::create(2));
+    Graph<2> graph;
+    graph.fail_workspace = true;
+    const auto predecessor = bind(graph, empty);
+    const auto domain = value(compute_safety_domain(predecessor, empty));
+    const auto policy = value(synthesize_safety_controller(predecessor, empty, builder(empty)));
+    check(value(domain.is_empty()) && value(policy.winning_domain().is_empty()) &&
+              graph.workspace_calls == 0,
+          "Empty safety synthesis requested a transition workspace");
+
+    const auto nonempty = make_set(empty, bit(1));
+    const auto failure = compute_safety_domain(predecessor, nonempty);
+    check(!failure && failure.error().code == ErrorCode::backend_failure &&
+              graph.workspace_calls == 1,
+          "Nonempty safety synthesis ignored an unavailable workspace");
+}
+
 void safety_checks() {
     const auto universe = value(PackedStateSet::create(4));
     const auto safe = make_set(universe, bit(1) | bit(2) | bit(3) | bit(4));
@@ -358,6 +382,7 @@ int main() {
         packed_predecessor_checks();
         reachability_checks();
         reachability_witness_checks();
+        empty_safety_checks();
         safety_checks();
         exhaustive_checks();
         std::cout << "Reverse worklist and safety witness checks passed"

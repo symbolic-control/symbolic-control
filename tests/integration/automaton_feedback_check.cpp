@@ -332,6 +332,15 @@ void check_certified_physical_provider(const Labels& labels, const DenseDfa& tas
     const auto transitions = value(OnDemandTransitions<Enclosure>::create(
         std::cref(grid), std::cref(commands), std::cref(enclosure), {}));
     const BoxSuccessorCursor physical(transitions);
+    auto original = value(physical.make_workspace());
+    value(physical.start(StateId{1}, CommandId{1}, original));
+    auto moved = std::move(original);
+    const auto range = value(physical.next_range(moved));
+    check(range && range->first == StateId{2} && range->last == StateId{3} &&
+              !value(physical.next_range(moved)),
+          "Moving a started cursor lost its successor ranges");
+    check(!physical.start(StateId{6}, CommandId{1}, moved) && !physical.next_range(moved),
+          "Failed start left the previous range traversal active");
     const auto product = value(ProductTransitionProvider<BoxSuccessorCursor<Enclosure>, Labels, DenseDfa>::create(
         physical, labels, task, labels.physical));
     auto cursor = value(product.make_workspace());

@@ -1,5 +1,6 @@
 #include <symbolic/sets/packed_state_set.hpp>
 #include <symbolic/specifications/automaton.hpp>
+#include <symbolic/specifications/product_specification.hpp>
 #include <symbolic/specifications/region_set.hpp>
 #include <symbolic/transitions/product_state.hpp>
 
@@ -103,6 +104,45 @@ void check_product_encoding()
           "Product size wrapped instead of reporting overflow");
 }
 
+void check_packed_product_specification()
+{
+    constexpr std::array<AutomatonStateId, 7> transitions{};
+    constexpr std::array accepting{AutomatonStateId{0}, AutomatonStateId{3}, AutomatonStateId{6}};
+    const auto dfa = value(DenseDfa::create(7, 1, AutomatonStateId{0}, transitions, accepting));
+    for (const std::uint64_t cells : {1, 63, 64, 65, 127, 128, 129}) {
+        const auto encoding = value(ProductStateSpace::create(cells, dfa.state_count()));
+        const auto universe = value(PackedStateSet::create(encoding.ordinary_state_count()));
+        auto physical = value(PackedStateSet::create(cells));
+
+        const auto empty = value(make_product_specification(encoding, dfa, physical, universe));
+        check(value(empty.admissible.is_empty()) && value(empty.target.is_empty()),
+              "Lifting an empty physical set added product states");
+
+        for (std::uint64_t cell = 1; cell <= cells; ++cell) {
+            value(physical.set(StateId{cell}, cell % 3 != 0 || cell == cells));
+        }
+        const auto lifted = value(make_product_specification(encoding, dfa, physical, universe));
+        for (std::uint64_t memory = 0; memory < dfa.state_count(); ++memory) {
+            for (std::uint64_t cell = 1; cell <= cells; ++cell) {
+                const StateId product{cells * memory + cell};
+                const bool allowed = cell % 3 != 0 || cell == cells;
+                check(value(lifted.admissible.contains(product)) == allowed &&
+                      value(lifted.target.contains(product)) == (allowed && memory % 3 == 0),
+                      "Lifting across words changed product membership");
+            }
+        }
+        check(!value(lifted.admissible.contains(outside_state)) &&
+              !value(lifted.target.contains(outside_state)),
+              "Lifting added product state zero");
+        const unsigned used = static_cast<unsigned>((encoding.ordinary_state_count() + 1) % 64);
+        if (used != 0) {
+            check((lifted.admissible.words().back() >> used) == 0 &&
+                  (lifted.target.words().back() >> used) == 0,
+                  "Lifting set padding bits beyond the product universe");
+        }
+    }
+}
+
 struct RegionFixture {
     using Set = PackedStateSet;
     struct Workspace {};
@@ -157,6 +197,7 @@ int main()
     try {
         check_dfa();
         check_product_encoding();
+        check_packed_product_specification();
         check_region_sets();
         std::cout << "DFA, product encoding and region checks passed\n";
     } catch (const std::exception& error) {

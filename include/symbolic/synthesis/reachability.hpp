@@ -49,7 +49,9 @@ namespace symbolic {
  * - Target states outside admissible are ignored through intersection.
  *
  * Resource behavior:
- * - Creates two compatible working sets and one predecessor workspace.
+ * - Returns the initial set without allocating a second set or a
+ *   predecessor workspace when the initial set is empty.
+ * - Otherwise creates two compatible working sets and one predecessor workspace.
  * - Reuses them throughout iteration.
  * - Backend operations may allocate under their own contracts.
  * - Requires no state enumeration or specific set representation.
@@ -108,13 +110,6 @@ Result<typename Provider::Set> compute_reachability_domain(
     }
     Set first = std::move(first_result).value();
 
-    auto second_result = predecessor.make_empty_set();
-    if (!second_result) {
-        return Result<Set>::failure(
-            std::move(second_result).error());
-    }
-    Set second = std::move(second_result).value();
-
     // Initialize R_0 = T intersection D.
     auto initialized = first.assign_intersection(target, admissible);
     if (!initialized) {
@@ -132,6 +127,13 @@ Result<typename Provider::Set> compute_reachability_domain(
     if (empty.value()) {
         return Result<Set>::success(std::move(first));
     }
+
+    auto second_result = predecessor.make_empty_set();
+    if (!second_result) {
+        return Result<Set>::failure(
+            std::move(second_result).error());
+    }
+    Set second = std::move(second_result).value();
 
     auto workspace_result = predecessor.make_workspace();
     if (!workspace_result) {

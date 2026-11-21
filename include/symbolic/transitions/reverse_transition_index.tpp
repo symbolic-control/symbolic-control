@@ -110,16 +110,18 @@ Result<ReverseTransitionIndex> make_reverse_transition_index(
     }
     index.pairs.resize(staged.size());
     if (!staged.empty()) {
-        std::pmr::vector<std::size_t> write_at(
-            index.offsets.begin(), index.offsets.end() - 1, &memory);
+        // The offsets are write cursors during scatter. Each one finishes at
+        // the original start of the next row, so a right shift restores them.
         std::size_t edge = 0;
         for (std::size_t pair = 0; pair < index.remaining.size(); ++pair) {
             const auto end = edge + index.remaining[pair];
             for (; edge < end; ++edge) {
                 const auto successor = staged[edge];
-                index.pairs[write_at[successor - 1]++] = static_cast<Id>(pair);
+                index.pairs[index.offsets[successor - 1]++] = static_cast<Id>(pair);
             }
         }
+        std::move_backward(index.offsets.begin(), index.offsets.end() - 1, index.offsets.end());
+        index.offsets.front() = 0;
     }
     return Return::success(std::move(index));
 }

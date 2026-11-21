@@ -10,7 +10,9 @@ after one IEEE operation. This encloses that operation in any IEEE rounding
 direction when intermediate results use the declared type and gradual
 underflow is active. Compose the wrappers to cover each intermediate error.
 Keep the arithmetic configuration fixed while generating one transition
-relation.
+relation. On the supported binary64 layout, a step between two normal values
+increments or decrements the integer encoding according to the sign and
+direction. All other cases use `std::nextafter`.
 
 The numerical code requires IEC 559 arithmetic with `FLT_EVAL_METHOD == 0`.
 Use GCC's standard floating-point semantics with exceptions masked. Builds

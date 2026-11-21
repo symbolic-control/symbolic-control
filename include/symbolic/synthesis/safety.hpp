@@ -47,6 +47,14 @@ Result<typename Provider::Set> compute_safety_fixed_point(
         });
     }
 
+    auto empty = safe.is_empty();
+    if (!empty) {
+        return Result<Set>::failure(std::move(empty).error());
+    }
+    if (empty.value()) {
+        return predecessor.make_empty_set();
+    }
+
     auto first_result = predecessor.make_empty_set();
     if (!first_result) {
         return Result<Set>::failure(
@@ -133,7 +141,8 @@ Result<typename Provider::Set> compute_safety_fixed_point(
  * - safe must exclude outside_state.
  *
  * Resource behavior:
- * - Creates two compatible working sets and one predecessor workspace.
+ * - Returns an empty set without a predecessor workspace when S is empty.
+ * - Otherwise creates two compatible working sets and one predecessor workspace.
  * - Reuses them throughout fixed-point iteration.
  * - Backend operations may allocate according to their own contracts.
  * - No state enumeration or concrete set representation is required.

@@ -87,7 +87,6 @@ BoxSuccessorCursor<EnclosureProvider>::make_workspace() const
             std::move(transition_workspace).value()
         };
 
-        workspace.axes_.resize(dimension);
         workspace.coordinates_.resize(dimension);
         workspace.interval_indices_.resize(dimension);
         workspace.strides_.resize(dimension);
@@ -128,7 +127,7 @@ Result<void> BoxSuccessorCursor<EnclosureProvider>::start(
     const std::size_t dimension = grid.dimension();
 
     // A moved-from workspace keeps its owner pointer but loses its buffers.
-    if (workspace.owner_ != this || workspace.axes_.size() != dimension) {
+    if (workspace.owner_ != this || workspace.coordinates_.size() != dimension) {
         return Result<void>::failure({
             ErrorCode::incompatible_configuration,
             "BoxSuccessorCursor::start",
@@ -172,7 +171,6 @@ Result<void> BoxSuccessorCursor<EnclosureProvider>::start(
             return malformed_ranges();
         }
 
-        workspace.axes_[i] = axis;
         ordinary = ordinary && axis.count != 0;
         const CellIndex coordinate = axis.count == 0 ? 0 : axis.intervals[0].first;
         workspace.coordinates_[i] = coordinate;
@@ -188,6 +186,7 @@ Result<void> BoxSuccessorCursor<EnclosureProvider>::start(
         });
     }
 
+    workspace.axes_ = view.axes;
     workspace.next_state_ = first;
     workspace.outside_pending_ = view.includes_outside;
     workspace.ordinary_pending_ = ordinary;
@@ -229,7 +228,7 @@ auto BoxSuccessorCursor<EnclosureProvider>::take_next(
     const UniformGrid& grid = transitions_->grid();
     const std::size_t dimension = grid.dimension();
 
-    if (workspace.owner_ != this || workspace.axes_.size() != dimension) {
+    if (workspace.owner_ != this || workspace.coordinates_.size() != dimension) {
         return Output::failure({
             ErrorCode::incompatible_configuration,
             operation,
