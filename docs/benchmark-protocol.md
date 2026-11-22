@@ -120,3 +120,40 @@ Hold the backend, witness storage, and actual worker count fixed when
 measuring the partitioning effect. Also record scans where the active mode
 reduces the team size. Include the counting pass in the timing. Compare
 output sets and ordered witnesses in both modes.
+
+### Thermal solver ablation
+
+The thermal app fixes the competition dynamics, the comfort box [17, 22],
+ten half-degree cells and the heater levels {0, 0.3, 0.6} per room.
+Compare the two solvers in the same executable and at the same room count.
+
+```sh
+make apps
+build/bin/thermal --rooms 5 --solver generic
+build/bin/thermal --rooms 5 --solver factored
+printf '17 17.5 22\n' | build/bin/thermal --rooms 3 --solver factored --observe
+```
+
+The default solver is `generic`. Its abstraction phase sets up the grid,
+commands and on-demand transition provider. Its synthesis phase includes the
+lazy transition queries and dense policy construction. `--threads N` sets its
+worker limit. An OpenMP build uses the OpenMP backend for limits above one.
+
+The serial `factored` solver builds a shared table of ordinary successor
+ranges and possible exits using exact integer arithmetic. Each local entry
+depends on the sum of the neighbouring cell digits, the room's own cell digit
+and a heater digit. The original ordinary successors are the Cartesian product
+of those ranges. The outside state is included when any local range can exit.
+
+Synthesis keeps the heater digits that give a nonempty range inside the comfort
+interval for each local row. Those masks certify the entire original grid
+because every row has an available heater and heaters can be chosen
+independently. The reported `common_heater` is found by intersecting all masks.
+Both modes choose the smallest safe joint command for each observation.
+In factored runs above the flat 64-bit state-count limit, state counts are
+reported as `10^N`.
+
+With `--observe`, both modes read one temperature per room from standard
+input and print the heater vector for a winning observation. The timing
+fields measure abstraction and synthesis. Use the same build, timing
+boundaries and external peak RSS measurement for both strategies.

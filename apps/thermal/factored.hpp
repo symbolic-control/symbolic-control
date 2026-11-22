@@ -1,0 +1,195 @@
+/**
+ * @file factored.hpp
+ * @brief Local box abstraction and safety synthesis for the fixed thermal ring.
+ */
+
+#pragma once
+
+#include <algorithm>
+#include <array>
+#include <bit>
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <span>
+#include <utility>
+
+#include "../../models/thermal/ring.hpp"
+
+namespace symbolic::thermal {
+
+using CellDigit = std::uint8_t;
+inline constexpr int neighbour_sums = 2 * cells_per_room - 1;
+
+struct LocalSuccessors {
+    CellDigit first;      ///< First ordinary successor digit.
+    CellDigit past_last;  ///< One past the last ordinary successor digit.
+    bool exits;           ///< The local enclosure can leave the comfort interval.
+};
+
+/**
+ * @brief Represents the competition's monotone box relation without flat IDs.
+ *
+ * Each room reads its own cell and the sum of its neighbours' cell digits.
+ * It uses the transition for its own heater digit. The joint ordinary
+ * successors form the Cartesian product of the local digit ranges. For an
+ * ordinary source, include the outside state if any local transition exits.
+ * The outside state itself is absorbing under every command.
+ */
+class FactoredAbstraction {
+public:
+    FactoredAbstraction() noexcept {
+        for (int sum = 0; sum < neighbour_sums; ++sum) {
+            for (int own = 0; own < cells_per_room; ++own) {
+                for (std::size_t heater = 0; heater < heater_levels.size(); ++heater) {
+                    table_[sum][own][heater] = enclose_and_map(sum, own, heater);
+                }
+            }
+        }
+    }
+
+    /**
+     * @brief Looks up a local successor range and exit flag.
+     *
+     * @pre sum is in [0, 18], own is in [0, 9], and heater is in [0, 2].
+     */
+    [[nodiscard]]
+    const LocalSuccessors& successors(std::size_t sum, std::size_t own,
+                                      std::size_t heater) const noexcept {
+        return table_[sum][own][heater];
+    }
+
+private:
+    static LocalSuccessors enclose_and_map(int sum, int own, std::size_t heater) noexcept {
+        // Endpoints use units of 1/2000 of a degree. The outward extrema
+        // use the lower and upper corners since all state gains are nonnegative.
+        constexpr int base = minimum_temperature * cell_units_per_degree;
+        constexpr int minimum = base * coefficient_scale;
+        constexpr int maximum = maximum_temperature * cell_units_per_degree * coefficient_scale;
+        const auto [own_gain, offset] = room_coefficients(heater);
+        const int lower = neighbour_gain * (2 * base + sum)
+            + own_gain * (base + own) + cell_units_per_degree * offset;
+        const int upper = lower + 2 * neighbour_gain + own_gain;
+        if (upper < minimum || lower > maximum) {
+            return {0, 0, true};
+        }
+
+        // A closed interval touching an internal cell boundary includes
+        // both incident cells. The physical upper endpoint has one cell.
+        const int first = lower <= minimum ? 0 : (lower - minimum - 1) / coefficient_scale;
+        const int past_last = std::min(cells_per_room, 1 + (upper - minimum) / coefficient_scale);
+        return {static_cast<CellDigit>(first), static_cast<CellDigit>(past_last),
+                lower < minimum || upper > maximum};
+    }
+
+    using RoomTransitions = std::array<LocalSuccessors, heater_levels.size()>;
+    std::array<std::array<RoomTransitions, cells_per_room>, neighbour_sums> table_;
+};
+
+/** @brief Owns a full-domain safety certificate and a local heater policy. */
+class FactoredSafetyPolicy {
+public:
+    /**
+     * @brief Certifies the maximal domain and derives local allowed heater masks.
+     *
+     * Every local cell pattern needs a heater with a nonempty range wholly
+     * inside the comfort interval. The Cartesian product of the local
+     * allowed heaters then preserves the full grid. The common heater mask
+     * gives the settings that work on every local pattern.
+     */
+    [[nodiscard]]
+    static Result<FactoredSafetyPolicy> synthesize(
+        std::size_t rooms, const FactoredAbstraction& abstraction)
+    {
+        constexpr auto operation = "FactoredSafetyPolicy::synthesize";
+        if (rooms < minimum_rooms) {
+            return Result<FactoredSafetyPolicy>::failure({
+                ErrorCode::invalid_argument, operation, "The thermal ring needs at least three rooms."
+            });
+        }
+        FactoredSafetyPolicy policy(rooms);
+        for (std::size_t sum = 0; sum < neighbour_sums; ++sum) {
+            for (std::size_t own = 0; own < cells_per_room; ++own) {
+                unsigned mask = 0;
+                for (std::size_t heater = 0; heater < heater_levels.size(); ++heater) {
+                    const auto& reachable = abstraction.successors(sum, own, heater);
+                    if (!reachable.exits && reachable.first < reachable.past_last) {
+                        mask |= 1u << heater;
+                    }
+                }
+                if (mask == 0) {
+                    return Result<FactoredSafetyPolicy>::failure({
+                        ErrorCode::unsupported_configuration, operation,
+                        "Local transitions cannot certify the full grid."
+                    });
+                }
+                policy.allowed_[sum][own] = static_cast<std::uint8_t>(mask);
+                policy.common_ &= mask;
+            }
+        }
+        return Result<FactoredSafetyPolicy>::success(std::move(policy));
+    }
+
+    /** @brief Returns the smallest heater level shared by all local patterns. */
+    [[nodiscard]]
+    std::optional<Real> common_heater() const noexcept {
+        if (common_ == 0) {
+            return std::nullopt;
+        }
+        return heater_levels[std::countr_zero(common_)];
+    }
+
+    /**
+     * @brief Writes the smallest safe joint command for a concrete observation.
+     *
+     * The least allowed digit in each room yields the smallest command in
+     * the framework's mixed-radix order. All spans have one entry per room.
+     * Scratch storage is disjoint from both the observation and the output.
+     *
+     * @return True when a command was written, false for a finite observation
+     *         outside the domain, or an Error for invalid input.
+     */
+    [[nodiscard]]
+    Result<bool> evaluate(ConstVectorView temperatures, std::span<CellDigit> cells,
+                          VectorView heaters) const
+    {
+        constexpr auto operation = "FactoredSafetyPolicy::evaluate";
+        if (temperatures.size() != rooms_ || cells.size() != rooms_ || heaters.size() != rooms_) {
+            return Result<bool>::failure({
+                ErrorCode::dimension_mismatch, operation, "Expected one value per room."
+            });
+        }
+        if (!all_finite(temperatures)) {
+            return Result<bool>::failure({
+                ErrorCode::invalid_argument, operation, "Temperatures must be finite."
+            });
+        }
+        for (std::size_t i = 0; i < rooms_; ++i) {
+            const Real temperature = temperatures[i];
+            if (temperature < minimum_temperature || temperature > maximum_temperature) {
+                return Result<bool>::success(false);
+            }
+            // Sterbenz's lemma makes the subtraction exact on [17, 22].
+            // Scaling by two is exact. Truncation gives half-open ownership.
+            const auto digit = static_cast<int>((temperature - minimum_temperature)
+                                                * cell_units_per_degree);
+            cells[i] = static_cast<CellDigit>(std::min(digit, cells_per_room - 1));
+        }
+        for (std::size_t i = 0; i < rooms_; ++i) {
+            const int sum = cells[i == 0 ? rooms_ - 1 : i - 1]
+                + cells[i + 1 == rooms_ ? 0 : i + 1];
+            const unsigned allowed = allowed_[sum][cells[i]];
+            heaters[i] = heater_levels[std::countr_zero(allowed)];
+        }
+        return Result<bool>::success(true);
+    }
+
+private:
+    explicit FactoredSafetyPolicy(std::size_t rooms) noexcept : rooms_(rooms) {}
+
+    std::size_t rooms_;
+    std::array<std::array<std::uint8_t, cells_per_room>, neighbour_sums> allowed_;
+    unsigned common_ = (1u << heater_levels.size()) - 1u;
+};
+
+} // namespace symbolic::thermal
