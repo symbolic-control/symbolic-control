@@ -1,8 +1,10 @@
 #include <symbolic/execution/openmp.hpp>
 #include <symbolic/synthesis/explicit_predecessor.hpp>
 
+#include <array>
 #include <atomic>
 #include <cfenv>
+#include <cstddef>
 #include <cstdint>
 #include <iostream>
 #include <stdexcept>
@@ -100,7 +102,8 @@ struct RangeCursor : StateCursor {
 };
 
 void check_packed_ranges_and_workers(
-    PredecessorBackend backend, int rounding, ParallelWitnessStorage storage)
+    PredecessorBackend backend, int rounding, ParallelWitnessStorage storage,
+    CandidatePartition partition)
 {
     std::fenv_t saved{};
     check(std::fegetenv(&saved) == 0 && std::fesetround(rounding) == 0,
@@ -123,7 +126,7 @@ void check_packed_ranges_and_workers(
           "A zero worker count was accepted");
     const auto serial = value(ExplicitPredecessor<StateCursor>::create(
         std::cref(scalar), std::cref(target)));
-    const PredecessorExecution execution{3, backend, storage};
+    const PredecessorExecution execution{3, backend, storage, partition};
     const auto parallel = value(Parallel::create(std::cref(ranged), std::cref(target), execution));
     auto serial_workspace = value(serial.make_workspace());
     auto parallel_workspace = value(parallel.make_workspace());
@@ -270,6 +273,93 @@ void check_packed_ranges_and_workers(
     check(std::fesetenv(&saved) == 0, "Unable to restore the test rounding mode");
 }
 
+struct CountingCursor {
+    using Visits = std::array<std::size_t, 4>;
+
+    struct Workspace {
+        std::optional<StateId> pending;
+        std::size_t& visits;
+    };
+
+    mutable Visits visits{};
+    mutable std::size_t workspaces_created = 0;
+
+    std::uint64_t ordinary_state_count() const noexcept { return 4097; }
+    std::uint64_t command_count() const noexcept { return 1; }
+
+    Result<Workspace> make_workspace() const {
+        return Result<Workspace>::success({std::nullopt, visits.at(workspaces_created++)});
+    }
+
+    Result<void> start(StateId state, CommandId, Workspace& workspace) const {
+        ++workspace.visits;
+        workspace.pending = state;
+        return Result<void>::success();
+    }
+
+    Result<std::optional<StateId>> next(Workspace& workspace) const {
+        return Result<std::optional<StateId>>::success(
+            std::exchange(workspace.pending, std::nullopt));
+    }
+};
+
+void check_candidate_partition() {
+    const CountingCursor cursor;
+    auto target = value(PackedStateSet::create(cursor.ordinary_state_count()));
+    target.fill();
+    auto candidates = value(target.make_empty());
+    auto output = value(target.make_empty());
+    constexpr std::array<std::uint64_t, 8> weights{64, 32, 32, 16, 16, 16, 16, 64};
+    for (std::size_t word = 0; word < weights.size(); ++word) {
+        for (std::uint64_t bit = 0; bit < weights[word]; ++bit) {
+            value(candidates.set(StateId{word * 64u + bit}));
+        }
+    }
+
+    using Predecessor = ExplicitPredecessor<CountingCursor>;
+    const auto equal = value(Predecessor::create(std::cref(cursor), std::cref(target), 4));
+    const auto balanced = value(Predecessor::create(
+        std::cref(cursor), std::cref(target),
+        PredecessorExecution{
+            .worker_count = 4,
+            .candidate_partition = CandidatePartition::active_candidates
+        }));
+    const auto invalid = Predecessor::create(
+        std::cref(cursor), std::cref(target),
+        PredecessorExecution{.candidate_partition = static_cast<CandidatePartition>(2)});
+    check(!invalid && invalid.error().code == ErrorCode::invalid_argument,
+          "An unknown candidate partition was accepted");
+
+    auto workspace = value(equal.make_workspace());
+    const auto compare = [&](const Predecessor& predecessor,
+                             const CountingCursor::Visits& expected, std::size_t workers) {
+        cursor.visits.fill(0);
+        output.fill();
+        value(predecessor.compute(target, candidates, output, workspace));
+        check(value(output.equals(candidates)), "Candidate partition changed the result");
+        check(cursor.visits == expected, "Candidates were assigned to unexpected workers");
+        check(workspace.last_worker_count() == workers, "Candidate partition chose the wrong team size");
+    };
+
+    // All work fits in one equal range. Balancing by bits needs 1, 2, 4,
+    // and 1 nonempty words respectively to give each worker 64 candidates.
+    compare(equal, {256, 0, 0, 0}, 4);
+    compare(balanced, {64, 64, 64, 64}, 4);
+
+    candidates.clear();
+    const StateId last{cursor.ordinary_state_count()};
+    for (std::uint64_t bit = 0; bit < 64; ++bit) {
+        value(candidates.set(StateId{bit}));
+    }
+    value(candidates.set(last));
+    compare(balanced, {64, 1, 0, 0}, 2);
+
+    value(candidates.set(last, false));
+    compare(balanced, {64, 0, 0, 0}, 1);
+    candidates.clear();
+    compare(balanced, {0, 0, 0, 0}, 1);
+}
+
 struct LastCommandCursor {
     using Workspace = std::optional<StateId>;
     std::uint64_t last_command;
@@ -318,13 +408,20 @@ int main() {
     try {
         for (const auto storage : {ParallelWitnessStorage::per_pass,
                                    ParallelWitnessStorage::compact_reuse}) {
-            check_packed_ranges_and_workers(PredecessorBackend::cpp_threads, FE_UPWARD, storage);
-            if (openmp_available()) {
-                // Reuse runtime threads after changing the caller's rounding mode.
-                check_packed_ranges_and_workers(PredecessorBackend::openmp, FE_UPWARD, storage);
-                check_packed_ranges_and_workers(PredecessorBackend::openmp, FE_DOWNWARD, storage);
+            for (const auto partition : {CandidatePartition::equal_words,
+                                         CandidatePartition::active_candidates}) {
+                check_packed_ranges_and_workers(
+                    PredecessorBackend::cpp_threads, FE_UPWARD, storage, partition);
+                if (openmp_available()) {
+                    // Reuse runtime threads after changing the caller's rounding mode.
+                    check_packed_ranges_and_workers(
+                        PredecessorBackend::openmp, FE_UPWARD, storage, partition);
+                    check_packed_ranges_and_workers(
+                        PredecessorBackend::openmp, FE_DOWNWARD, storage, partition);
+                }
             }
         }
+        check_candidate_partition();
         check_wide_witnesses();
         if (!openmp_available()) {
             const RangeCursor cursor{{FE_TONEAREST}};

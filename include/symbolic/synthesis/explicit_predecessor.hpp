@@ -33,10 +33,16 @@ enum class ParallelWitnessStorage {
     compact_reuse   ///< Reuses width-selected buffers or the safety pruning hints.
 };
 
+enum class CandidatePartition {
+    equal_words,       ///< Divides the packed words evenly among workers.
+    active_candidates  ///< Balances set bits across contiguous word ranges.
+};
+
 struct PredecessorExecution {
     std::size_t worker_count = 1; ///< Maximum participants, including the caller.
     PredecessorBackend backend = PredecessorBackend::cpp_threads;
     ParallelWitnessStorage witness_storage = ParallelWitnessStorage::per_pass;
+    CandidatePartition candidate_partition = CandidatePartition::equal_words;
 };
 
 /**
@@ -180,6 +186,8 @@ public:
      * Requesting OpenMP requires a library built with OPENMP=1.
      * The witness-storage option applies to ordered replay after a parallel
      * scan, including scans by the C++ thread backend.
+     * Active candidate partitioning uses at most one worker per nonempty
+     * candidate word and applies to both backends.
      *
      * @pre Dependencies support concurrent queries for limits above one.
      */
@@ -407,12 +415,13 @@ private:
         OnWitness& on_witness) const;
 
     template<bool PruneCommands, class OnWitness>
-    Result<void> compute_parallel(
+    Result<void> compute_batch(
         const Set& target,
         const Set& candidates,
         Set& output,
         Workspace& workspace,
         std::size_t worker_count,
+        detail::DenseCommandTable* hints,
         OnWitness& on_witness) const;
 
     ExplicitPredecessor(

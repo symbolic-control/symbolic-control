@@ -106,3 +106,17 @@ With safety command pruning enabled, compact mode reads the accepted
 commands from the pruning hints after the parallel scan. Test pruning on
 and off separately. In both cases the replay runs on the caller in state
 order.
+
+### Active candidate partitioning
+
+Compare `PredecessorExecution::candidate_partition` set to
+`CandidatePartition::equal_words` (default) and
+`CandidatePartition::active_candidates`. The latter counts set bits
+and balances their total across contiguous packed-word ranges. It uses
+at most one worker per nonempty word.
+
+Use candidate sets with both clustered and evenly spread membership.
+Hold the backend, witness storage, and actual worker count fixed when
+measuring the partitioning effect. Also record scans where the active mode
+reduces the team size. Include the counting pass in the timing. Compare
+output sets and ordered witnesses in both modes.

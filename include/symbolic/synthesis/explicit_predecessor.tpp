@@ -72,6 +72,48 @@ inline bool contains_successor_range(
     return std::ranges::all_of(middle, [](Word word) { return word == all; });
 }
 
+struct ActiveCandidateCounts {
+    std::uint64_t states = 0;
+    std::size_t nonempty_words = 0;
+};
+
+[[nodiscard]]
+inline ActiveCandidateCounts count_active_candidates(
+    std::span<const PackedStateSet::Word> words) noexcept
+{
+    ActiveCandidateCounts counts;
+    for (const auto word : words) {
+        counts.states += static_cast<std::uint64_t>(std::popcount(word));
+        counts.nonempty_words += (word != 0);
+    }
+    return counts;
+}
+
+// The remaining range has at least one nonempty word per remaining chunk.
+[[nodiscard]]
+inline std::size_t balanced_candidate_end(
+    std::span<const PackedStateSet::Word> words,
+    std::size_t begin,
+    std::size_t chunks_left,
+    ActiveCandidateCounts& remaining) noexcept
+{
+    if (chunks_left == 1) {
+        return words.size();
+    }
+
+    const auto target = 1 + (remaining.states - 1) / chunks_left;
+    std::uint64_t assigned = 0;
+    auto end = begin;
+    do {
+        const auto word = words[end++];
+        assigned += static_cast<std::uint64_t>(std::popcount(word));
+        remaining.nonempty_words -= (word != 0);
+    } while (assigned < target && remaining.nonempty_words >= chunks_left);
+
+    remaining.states -= assigned;
+    return end;
+}
+
 } // namespace detail
 
 template<SuccessorProvider Transitions>
@@ -160,6 +202,14 @@ ExplicitPredecessor<Transitions>::create(
         return Result<ExplicitPredecessor>::failure({
             ErrorCode::invalid_argument, "ExplicitPredecessor::create",
             "Unknown parallel witness storage."
+        });
+    }
+
+    if (execution.candidate_partition != CandidatePartition::equal_words &&
+        execution.candidate_partition != CandidatePartition::active_candidates) {
+        return Result<ExplicitPredecessor>::failure({
+            ErrorCode::invalid_argument, "ExplicitPredecessor::create",
+            "Unknown candidate partition."
         });
     }
 
@@ -457,14 +507,8 @@ Result<void> ExplicitPredecessor<Transitions>::compute_with_witnesses_impl(
         const auto workers = std::min(
             execution_.worker_count, workspace.additional_workspaces_.size() + 1);
         if (workers > 1) {
-            const auto words = candidates.words();
-            const auto nonzero = [](Set::Word word) { return word != 0; };
-            const auto first = std::ranges::find_if(words, nonzero);
-            if (first != words.end() &&
-                std::find_if(first + 1, words.end(), nonzero) != words.end()) {
-                return compute_parallel<PruneCommands>(
-                    target, candidates, output, workspace, workers, on_witness);
-            }
+            return compute_batch<PruneCommands>(
+                target, candidates, output, workspace, workers, hints, on_witness);
         }
     } else {
         output.clear();
@@ -544,14 +588,36 @@ Result<void> ExplicitPredecessor<Transitions>::scan_words(
 
 template<SuccessorProvider Transitions>
 template<bool PruneCommands, class OnWitness>
-Result<void> ExplicitPredecessor<Transitions>::compute_parallel(
+Result<void> ExplicitPredecessor<Transitions>::compute_batch(
     const Set& target,
     const Set& candidates,
     Set& output,
     Workspace& workspace,
     std::size_t worker_count,
+    detail::DenseCommandTable* hints,
     OnWitness& on_witness) const
 {
+    const auto target_words = target.words();
+    const auto candidate_words = candidates.words();
+    detail::ActiveCandidateCounts remaining;
+    if (execution_.candidate_partition == CandidatePartition::active_candidates) {
+        remaining = detail::count_active_candidates(candidate_words);
+        worker_count = std::min(worker_count, remaining.nonempty_words);
+    } else {
+        const auto nonzero = [](Set::Word word) { return word != 0; };
+        const auto first = std::ranges::find_if(candidate_words, nonzero);
+        if (first == candidate_words.end() ||
+            std::find_if(first + 1, candidate_words.end(), nonzero) == candidate_words.end()) {
+            worker_count = 1;
+        }
+    }
+    if (worker_count <= 1) {
+        workspace.last_worker_count_ = 1;
+        return scan_words<true, PruneCommands>(
+            target_words, candidate_words, output, 0, candidate_words.size(),
+            workspace.transition_workspace_, hints, on_witness);
+    }
+
     constexpr bool report_witnesses =
         !std::same_as<std::remove_cvref_t<OnWitness>, detail::IgnoreWitness>;
     const bool reuse_witnesses =
@@ -564,8 +630,9 @@ Result<void> ExplicitPredecessor<Transitions>::compute_parallel(
         std::vector<CommandId> commands;
     };
 
-    const auto target_words = target.words();
-    const auto candidate_words = candidates.words();
+    // A positive workload sums to zero only when all 2^64 state bits
+    // are set. Equal word ranges already balance that case.
+    const bool balance_active_candidates = remaining.states != 0;
     const std::size_t words_per_worker = candidate_words.size() / worker_count;
     const std::size_t extra_words = candidate_words.size() % worker_count;
     constexpr auto operation = "ExplicitPredecessor::compute";
@@ -586,7 +653,10 @@ Result<void> ExplicitPredecessor<Transitions>::compute_parallel(
         chunks.reserve(worker_count);
         std::size_t begin = 0;
         for (std::size_t index = 0; index < worker_count; ++index) {
-            const std::size_t end = begin + words_per_worker + (index < extra_words);
+            const auto end = balance_active_candidates
+                ? detail::balanced_candidate_end(
+                    candidate_words, begin, worker_count - index, remaining)
+                : begin + words_per_worker + (index < extra_words);
             chunks.push_back(Chunk{begin, end, {}, {}, {}});
             begin = end;
         }
@@ -605,11 +675,7 @@ Result<void> ExplicitPredecessor<Transitions>::compute_parallel(
                 auto& local = index == 0
                     ? workspace.transition_workspace_
                     : workspace.additional_workspaces_[index - 1];
-                // Each worker owns disjoint states in the hint table.
-                detail::DenseCommandTable* hints = nullptr;
-                if constexpr (PruneCommands) {
-                    hints = &*workspace.command_hints_;
-                }
+                // The word ranges give each worker disjoint states in the hint table.
                 const auto scan = [&](auto collect) {
                     return scan_words<true, PruneCommands>(
                         target_words, candidate_words, output, chunk.begin,
@@ -724,8 +790,7 @@ Result<void> ExplicitPredecessor<Transitions>::compute_parallel(
                         return replay_sequence(chunk.commands);
                     }
                     if constexpr (PruneCommands) {
-                        const auto& hints = *workspace.command_hints_;
-                        return hints.visit_entries([&](const auto& entries) {
+                        return std::as_const(*hints).visit_entries([&](const auto& entries) {
                             return replay([&entries](StateId state) {
                                 return CommandId{entries[static_cast<std::size_t>(state.value)]};
                             });
