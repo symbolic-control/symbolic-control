@@ -57,12 +57,13 @@ library: $(LIBRARY)
 
 apps: $(EXECUTABLES)
 
-check: $(CHECK_EXECUTABLES)
+check: $(CHECK_EXECUTABLES) | $(BIN_DIR)/thermal
 	@test -n "$^" || { printf '%s\n' 'No check programs found' >&2; exit 1; }
 	@set -e; for check in $^; do \
 		printf 'Running %s\n' "$$check"; \
 		"$$check"; \
 	done
+	@sh tests/integration/thermal_observation_cli.sh "$(BIN_DIR)/thermal"
 
 $(LIBRARY): $(LIB_OBJECTS)
 	mkdir -p $(@D)

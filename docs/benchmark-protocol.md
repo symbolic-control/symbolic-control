@@ -157,3 +157,36 @@ With `--observe`, both modes read one temperature per room from standard
 input and print the heater vector for a winning observation. The timing
 fields measure abstraction and synthesis. Use the same build, timing
 boundaries and external peak RSS measurement for both strategies.
+
+#### Thermal observation I/O
+
+| CLI option | Input | Output | Factored observation memory |
+| --- | --- | --- | --- |
+| `--observe --baseline-text-io` | Temperatures on stdin | Heater levels on stdout | 17 bytes/room on binary64 builds |
+| `--observe` | Same temperatures | Same heater levels | 1 byte/room plus a fixed text buffer |
+| `--observe-digits CELLS.bin HEATERS.bin` | Cell digits in a binary file | Heater digits in a binary file | One 64 KiB block plus fixed bookkeeping and stream buffers |
+
+The binary format is exactly one unsigned byte per room in ring order, with no
+header, separators or newline. Input digits 0 through 9 use the same half-open
+cells as the temperature quantizer. The upper endpoint 22 belongs to cell 9.
+Output digits 0, 1 and 2 denote the respective levels 0, 0.3 and 0.6.
+Only ordinary cells have an input encoding. Both solvers accept this format
+and report the decision and synthesis statistics on stdout.
+
+```sh
+printf '\000\001\011' > cells.bin
+build/bin/thermal --solver factored --rooms 3 --observe-digits cells.bin heaters.bin
+od -An -tu1 heaters.bin    # 0 0 1
+```
+
+The factored reader checks the length and every digit while streaming the
+input once. It stages the output next to its destination, fills the wraparound
+command for room zero and publishes the completed file by rename. Use a
+separate regular output path with space for `N` new bytes. An existing output
+survives invalid input or a failed write.
+
+For an I/O ablation, use the same solver, cells and build. Compare decoded
+commands, whole-process wall time and peak RSS. Record whether files were
+cached and whether output went to a file or a sink. The reported abstraction
+and synthesis timers exclude observation I/O. If preprocessing a temperature
+file into digits is part of the workload, time that step separately.

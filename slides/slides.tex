@@ -1,0 +1,50 @@
+\documentclass[aspectratio=169]{beamer}
+\usetheme{Frankfurt}
+\usecolortheme{beaver}
+\usefonttheme[onlymath]{serif}
+\usepackage{eulervm}
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{mathtools}
+\usepackage{amsthm}
+\usepackage{mathrsfs, bm}
+
+
+\title{A Scalable Framework for Symbolic Control Theory}
+\subtitle{Overcoming the ``Curse of Dimensionality'' for Controller Synthesis subject to Various 
+Specifications}
+\author{Diaa Eddine Zaini, Abdeljalil El Achehab, Ahmed Ennassib, Zaina Aithmadoubrahim}
+\date{\today}
+
+\begin{document}
+
+% Title slide
+\begin{frame}
+  \titlepage
+\end{frame}
+
+\section{Robot Controller Synthesis}
+
+\begin{frame}{Controller Synthesis for a Mobile Robot}{Problem Formalization:}
+  \pause
+    \begin{columns}
+    \column{0.6\textwidth}
+      Concrete transition function: $\bm{x}(t+1) = \bm{x}(t) + \bm{\Lambda}(t)\bm{u}(t)+\bm{w}(t)$
+      where $\bm{\Lambda}(t)=\begin{pmatrix}
+        \cos\left(x_3(t)\right) & 0\\
+        \sin\left(x_3(t)\right) & 0\\
+        0 & 1
+      \end{pmatrix}$
+      \pause
+    \column{0.4\textwidth}
+      \begin{itemize}
+        \item $\mathbb{X} = [0,10]\times[0,10]\times[-\pi,\pi]$\pause
+        \item $\mathbb{U} = \{0.25, 0.5, 0.75, 1\}\times \{-1,-0.6,-0.2,0.2,0.6,1\}$\pause
+        \item $\mathbb{W} = [-0.05,0.05]^3$\pause
+      \end{itemize}
+  \end{columns}
+\end{frame}
+
+
+
+\end{document}

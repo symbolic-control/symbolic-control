@@ -1,4 +1,4 @@
-#include "factored.hpp"
+#include "observation_io.hpp"
 
 #include <bit>
 #include <charconv>
@@ -8,6 +8,7 @@
 #include <iomanip>
 #include <iostream>
 #include <limits>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -36,12 +37,15 @@ struct Options {
     std::size_t threads = 1;
     Solver solver = Solver::generic;
     bool observe = false;
+    bool baseline_text_io = false;
+    std::optional<DigitFiles> digit_files;
 };
 
 constexpr auto max_flat_rooms = std::numeric_limits<std::uint64_t>::digits10;
 
 void usage(std::ostream& output) {
-    output << "Usage: thermal --rooms N [--solver generic|factored] [--threads T] [--observe]\n";
+    output << "Usage: thermal --rooms N [--solver generic|factored] [--threads T]\n"
+              "       [--observe [--baseline-text-io] | --observe-digits CELLS.bin HEATERS.bin]\n";
 }
 
 std::size_t positive_integer(std::string_view argument) {
@@ -62,6 +66,18 @@ Options parse(int argc, char** argv) {
             options.observe = true;
             continue;
         }
+        if (name == "--baseline-text-io") {
+            options.baseline_text_io = true;
+            continue;
+        }
+        if (name == "--observe-digits") {
+            if (argc - arg < 3 || options.digit_files) {
+                throw std::invalid_argument("Use --observe-digits with one input and one output file.");
+            }
+            options.digit_files = DigitFiles{argv[arg + 1], argv[arg + 2]};
+            arg += 2;
+            continue;
+        }
         if (name != "--rooms" && name != "--threads" && name != "--solver") {
             throw std::invalid_argument("Unknown option " + std::string(name));
         }
@@ -80,6 +96,9 @@ Options parse(int argc, char** argv) {
         } else {
             throw std::invalid_argument("Expected --solver generic or --solver factored.");
         }
+    }
+    if ((options.observe && options.digit_files) || (options.baseline_text_io && !options.observe)) {
+        throw std::invalid_argument("Select one observation format. --baseline-text-io requires --observe.");
     }
     if (options.rooms < minimum_rooms) {
         throw std::invalid_argument("Use --rooms with at least three rooms.");
@@ -176,7 +195,12 @@ void run_generic(const Options& options, ConstVectorView observation) {
             std::cout << (outside->reason == OutsideReason::outside_physical_domain
                 ? "decision=outside_physical_domain\n" : "decision=outside_winning_domain\n");
         } else if (std::holds_alternative<ApplyCommand>(decision)) {
-            print_command(heaters);
+            if (options.digit_files) {
+                write_generic_heaters(*options.digit_files, heaters);
+                std::cout << "decision=apply_command\n";
+            } else {
+                print_command(heaters);
+            }
         } else {
             throw std::runtime_error("Unexpected termination in a thermal safety controller.");
         }
@@ -184,6 +208,11 @@ void run_generic(const Options& options, ConstVectorView observation) {
 }
 
 void run_factored(const Options& options, ConstVectorView observation) {
+    const bool compact_text = options.observe && !options.baseline_text_io;
+    std::vector<CellDigit> text_cells;
+    if (compact_text) {
+        text_cells = read_temperature_cells(std::cin, options.rooms);
+    }
     const auto start = Clock::now();
     const FactoredAbstraction abstraction;
     const auto abstracted = Clock::now();
@@ -200,7 +229,17 @@ void run_factored(const Options& options, ConstVectorView observation) {
         std::cout << "common_heater=" << *level << '\n';
     }
 
-    if (!observation.empty()) {
+    if (options.digit_files) {
+        write_factored_heaters(*options.digit_files, policy);
+        std::cout << "decision=apply_command\n";
+    } else if (compact_text) {
+        if (text_cells.empty()) {
+            std::cout << "decision=outside_physical_domain\n";
+        } else {
+            checked(policy.evaluate_cells_in_place(text_cells));
+            print_heater_digits(std::cout, text_cells);
+        }
+    } else if (!observation.empty()) {
         std::vector<CellDigit> cells(options.rooms);
         std::vector<Real> heaters(options.rooms);
         if (checked(policy.evaluate(observation, cells, heaters))) {
@@ -221,7 +260,13 @@ int main(int argc, char** argv) {
     try {
         const auto options = parse(argc, argv);
         std::vector<symbolic::Real> observation;
-        if (options.observe) {
+        if (options.observe && !options.baseline_text_io) {
+            std::ios::sync_with_stdio(false);
+            std::cin.tie(nullptr);
+        }
+        if (options.digit_files && options.solver == Solver::generic) {
+            observation = read_cell_representatives(*options.digit_files, options.rooms);
+        } else if (options.observe && (options.solver == Solver::generic || options.baseline_text_io)) {
             observation.resize(options.rooms);
             for (auto& temperature : observation) {
                 if (!(std::cin >> temperature)) {
@@ -233,6 +278,10 @@ int main(int argc, char** argv) {
             run_generic(options, observation);
         } else {
             run_factored(options, observation);
+        }
+        std::cout.flush();
+        if (!std::cout) {
+            throw std::runtime_error("Cannot write thermal results to stdout.");
         }
     } catch (const std::exception& error) {
         std::cerr << "thermal: " << error.what() << '\n';

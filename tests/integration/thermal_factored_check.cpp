@@ -99,8 +99,12 @@ void check_thermal_ablation() {
         check(checked(local.evaluate(observation, digits, local_command)),
               "Factored controller rejected a safe observation.");
         check(local_command == explicit_command, "Ablation changed the smallest safe command.");
+        auto in_place = digits;
+        checked(local.evaluate_cells_in_place(in_place));
         for (std::size_t i = 0; i < rooms; ++i) {
             check(digits[i] == coordinates[i], "Ablation changed boundary ownership.");
+            check(in_place[i] < heater_levels.size() && heater_levels[in_place[i]] == explicit_command[i],
+                  "In-place command differs from the generic controller.");
         }
     };
     for (std::uint64_t state = 1; state <= grid.cell_count(); ++state) {
@@ -120,6 +124,13 @@ void check_thermal_ablation() {
     check(!local.evaluate(observation, digits, {}), "Wrong command dimension was accepted.");
     observation[0] = std::numeric_limits<Real>::quiet_NaN();
     check(!local.evaluate(observation, digits, local_command), "Nonfinite observation was accepted.");
+
+    digits = {9, 1, 10};
+    const auto original = digits;
+    check(!local.evaluate_cells_in_place(digits) && digits == original,
+          "Invalid digit changed the in-place observation.");
+    check(!local.evaluate_cells_in_place(std::span(digits).first(2)) && digits == original,
+          "Wrong digit count changed the in-place observation.");
 }
 
 void check_large_ring() {

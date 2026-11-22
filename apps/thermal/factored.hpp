@@ -19,7 +19,18 @@
 namespace symbolic::thermal {
 
 using CellDigit = std::uint8_t;
+using HeaterDigit = std::uint8_t;
 inline constexpr int neighbour_sums = 2 * cells_per_room - 1;
+
+/** @brief Returns the half-open cell owner, including 22 in the final cell.
+ *  @pre The temperature is finite and inside the closed comfort interval.
+ */
+[[nodiscard]]
+inline CellDigit temperature_cell(Real temperature) noexcept {
+    // On [17, 22] the subtraction is exact (Sterbenz's lemma), as is scaling by two.
+    const auto digit = static_cast<int>((temperature - minimum_temperature) * cell_units_per_degree);
+    return static_cast<CellDigit>(std::min(digit, cells_per_room - 1));
+}
 
 struct LocalSuccessors {
     CellDigit first;      ///< First ordinary successor digit.
@@ -130,6 +141,8 @@ public:
         return Result<FactoredSafetyPolicy>::success(std::move(policy));
     }
 
+    [[nodiscard]] std::size_t room_count() const noexcept { return rooms_; }
+
     /** @brief Returns the smallest heater level shared by all local patterns. */
     [[nodiscard]]
     std::optional<Real> common_heater() const noexcept {
@@ -137,6 +150,44 @@ public:
             return std::nullopt;
         }
         return heater_levels[std::countr_zero(common_)];
+    }
+
+    /**
+     * @brief Selects the least heater digit certified for one room.
+     * @pre All three input digits are in [0, cells_per_room).
+     */
+    [[nodiscard]]
+    HeaterDigit minimum_heater_digit(CellDigit left, CellDigit own, CellDigit right) const noexcept {
+        const unsigned allowed = allowed_[left + right][own];
+        return static_cast<HeaterDigit>(std::countr_zero(allowed));
+    }
+
+    /**
+     * @brief Replaces the ring's cell digits with its minimum safe heater digits.
+     * Checks the entire input before writing. Requires no scratch allocation.
+     */
+    [[nodiscard]]
+    Result<void> evaluate_cells_in_place(std::span<CellDigit> cells) const {
+        constexpr auto operation = "FactoredSafetyPolicy::evaluate_cells_in_place";
+        if (cells.size() != rooms_) {
+            return Result<void>::failure({
+                ErrorCode::dimension_mismatch, operation, "Expected one cell digit per room."
+            });
+        }
+        if (std::ranges::any_of(cells, [](CellDigit digit) { return digit >= cells_per_room; })) {
+            return Result<void>::failure({
+                ErrorCode::invalid_argument, operation, "A thermal cell digit must be in [0, 9]."
+            });
+        }
+        const CellDigit first = cells.front();
+        CellDigit left = cells.back();
+        for (std::size_t i = 0; i + 1 < rooms_; ++i) {
+            const CellDigit own = cells[i];
+            cells[i] = minimum_heater_digit(left, own, cells[i + 1]);
+            left = own;
+        }
+        cells.back() = minimum_heater_digit(left, cells.back(), first);
+        return Result<void>::success();
     }
 
     /**
@@ -169,17 +220,12 @@ public:
             if (temperature < minimum_temperature || temperature > maximum_temperature) {
                 return Result<bool>::success(false);
             }
-            // Sterbenz's lemma makes the subtraction exact on [17, 22].
-            // Scaling by two is exact. Truncation gives half-open ownership.
-            const auto digit = static_cast<int>((temperature - minimum_temperature)
-                                                * cell_units_per_degree);
-            cells[i] = static_cast<CellDigit>(std::min(digit, cells_per_room - 1));
+            cells[i] = temperature_cell(temperature);
         }
         for (std::size_t i = 0; i < rooms_; ++i) {
-            const int sum = cells[i == 0 ? rooms_ - 1 : i - 1]
-                + cells[i + 1 == rooms_ ? 0 : i + 1];
-            const unsigned allowed = allowed_[sum][cells[i]];
-            heaters[i] = heater_levels[std::countr_zero(allowed)];
+            const auto digit = minimum_heater_digit(cells[i == 0 ? rooms_ - 1 : i - 1],
+                cells[i], cells[i + 1 == rooms_ ? 0 : i + 1]);
+            heaters[i] = heater_levels[digit];
         }
         return Result<bool>::success(true);
     }
