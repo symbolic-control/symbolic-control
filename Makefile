@@ -8,6 +8,8 @@ AR := ar
 OPT_LEVEL ?= 2
 LTO ?= 0
 NATIVE ?= 0
+OPENMP ?= 0
+AUTOVEC ?= 1
 THREAD_FLAGS ?= -pthread
 
 CPPFLAGS ?=
@@ -16,12 +18,16 @@ LDFLAGS ?=
 LDLIBS ?=
 
 PERFORMANCE_FLAGS := $(if $(filter 1,$(LTO)),-flto) $(if $(filter 1,$(NATIVE)),-march=native)
+OPENMP_FLAGS := $(if $(filter 1,$(OPENMP)),-fopenmp)
+ifeq ($(AUTOVEC),0)
+PERFORMANCE_FLAGS += -fno-tree-loop-vectorize -fno-tree-slp-vectorize
+endif
 ifeq ($(LTO),1)
 AR := $(shell $(CXX) -print-prog-name=gcc-ar)
 endif
 
 # Keep configurations in separate output directories for benchmarking.
-BUILD_PROFILE := O$(OPT_LEVEL)$(if $(filter 1,$(LTO)),-lto)$(if $(filter 1,$(NATIVE)),-native)
+BUILD_PROFILE := O$(OPT_LEVEL)$(if $(filter 1,$(LTO)),-lto)$(if $(filter 1,$(NATIVE)),-native)$(if $(filter 1,$(OPENMP)),-openmp)$(if $(filter 0,$(AUTOVEC)),-no-autovec)
 BUILD_DIR := $(if $(filter O2,$(BUILD_PROFILE)),build,build/$(BUILD_PROFILE))
 OBJ_DIR := $(BUILD_DIR)/obj
 BIN_DIR := $(BUILD_DIR)/bin
@@ -63,23 +69,28 @@ $(LIBRARY): $(LIB_OBJECTS)
 	rm -f $@
 	$(AR) rcs $@ $^
 
+# Compile the explicitly annotated kernels with the vectorizer in scalar ablations.
+ifeq ($(OPENMP),1)
+$(OBJ_DIR)/src/sets/packed_word_simd.o: private SIMD_KERNEL_FLAGS := -ftree-loop-vectorize
+endif
+
 $(OBJ_DIR)/%.o: %.cpp Makefile
 	mkdir -p $(@D)
-	$(CXX) $(CPPFLAGS) -Iinclude $(CXXFLAGS) $(PERFORMANCE_FLAGS) $(THREAD_FLAGS) -std=c++20 -MMD -MP -c $< -o $@
+	$(CXX) $(CPPFLAGS) -Iinclude $(CXXFLAGS) $(PERFORMANCE_FLAGS) $(OPENMP_FLAGS) $(THREAD_FLAGS) $(SIMD_KERNEL_FLAGS) -std=c++20 -MMD -MP -c $< -o $@
 
 # Include each application's helper sources.
 define APP_RULE
 APP_OBJECTS += $(patsubst %.cpp,$(OBJ_DIR)/%.o,$(call rwildcard,apps/$(1)/,*.cpp))
 $(BIN_DIR)/$(1): $(patsubst %.cpp,$(OBJ_DIR)/%.o,$(call rwildcard,apps/$(1)/,*.cpp)) $(LIBRARY)
 	mkdir -p $$(@D)
-	$(CXX) $(CXXFLAGS) $(PERFORMANCE_FLAGS) $(THREAD_FLAGS) $(LDFLAGS) $$^ $(LDLIBS) -o $$@
+	$(CXX) $(CXXFLAGS) $(PERFORMANCE_FLAGS) $(OPENMP_FLAGS) $(THREAD_FLAGS) $(LDFLAGS) $$^ $(LDLIBS) -o $$@
 endef
 
 $(foreach app,$(APPS),$(eval $(call APP_RULE,$(app))))
 
 $(CHECK_EXECUTABLES): $(BIN_DIR)/checks/%: $(OBJ_DIR)/tests/%.o $(LIBRARY)
 	mkdir -p $(@D)
-	$(CXX) $(CXXFLAGS) $(PERFORMANCE_FLAGS) $(THREAD_FLAGS) $(LDFLAGS) $^ $(LDLIBS) -o $@
+	$(CXX) $(CXXFLAGS) $(PERFORMANCE_FLAGS) $(OPENMP_FLAGS) $(THREAD_FLAGS) $(LDFLAGS) $^ $(LDLIBS) -o $@
 
 -include $(LIB_OBJECTS:.o=.d) $(APP_OBJECTS:.o=.d) $(CHECK_OBJECTS:.o=.d)
 

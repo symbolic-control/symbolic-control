@@ -9,6 +9,13 @@
 #include <utility>
 #include <vector>
 
+#include <symbolic/execution/openmp.hpp>
+#include <symbolic/sets/detail/packed_state_set_word_writer.hpp>
+
+#if defined(_OPENMP)
+#include "packed_word_simd.hpp"
+#endif
+
 namespace symbolic {
 
 namespace {
@@ -82,6 +89,24 @@ PackedStateSet::PackedStateSet(
 Result<PackedStateSet> PackedStateSet::create(
     std::uint64_t ordinary_state_count)
 {
+    return create(ordinary_state_count, PackedSetSimd::off);
+}
+
+Result<PackedStateSet> PackedStateSet::create(
+    std::uint64_t ordinary_state_count, PackedSetSimd simd)
+{
+    if (simd != PackedSetSimd::off && simd != PackedSetSimd::openmp) {
+        return Result<PackedStateSet>::failure({
+            ErrorCode::invalid_argument, "PackedStateSet::create", "Unknown packed-set SIMD mode."
+        });
+    }
+    if (simd == PackedSetSimd::openmp && !openmp_available()) {
+        return Result<PackedStateSet>::failure({
+            ErrorCode::unsupported_configuration, "PackedStateSet::create",
+            "Build with OPENMP=1 to use explicit packed-set SIMD."
+        });
+    }
+
     // States are numbered from 0 to ordinary_state_count inclusive.
     //
     // Example:
@@ -120,7 +145,7 @@ Result<PackedStateSet> PackedStateSet::create(
     try {
         auto universe =
             std::make_shared<Universe>(
-                Universe{ordinary_state_count});
+                Universe{ordinary_state_count, simd == PackedSetSimd::openmp});
 
         std::vector<Word> words(
             word_count,
@@ -314,6 +339,12 @@ Result<void> PackedStateSet::assign_union(
         });
     }
 
+#if defined(_OPENMP)
+    if (universe_->use_simd) {
+        detail::combine_simd(words_, a.words_, b.words_, detail::SetOperation::unite);
+        return Result<void>::success();
+    }
+#endif
     combine_words(words_.data(), a.words_.data(), b.words_.data(), words_.size(),
                   [](Word left, Word right) { return left | right; });
 
@@ -334,6 +365,12 @@ Result<void> PackedStateSet::assign_intersection(
         });
     }
 
+#if defined(_OPENMP)
+    if (universe_->use_simd) {
+        detail::combine_simd(words_, a.words_, b.words_, detail::SetOperation::intersect);
+        return Result<void>::success();
+    }
+#endif
     combine_words(words_.data(), a.words_.data(), b.words_.data(), words_.size(),
                   [](Word left, Word right) { return left & right; });
 
@@ -355,6 +392,12 @@ Result<void> PackedStateSet::assign_difference(
     }
 
     // The left operand already has zero padding bits.
+#if defined(_OPENMP)
+    if (universe_->use_simd) {
+        detail::combine_simd(words_, a.words_, b.words_, detail::SetOperation::subtract);
+        return Result<void>::success();
+    }
+#endif
     combine_words(words_.data(), a.words_.data(), b.words_.data(), words_.size(),
                   [](Word left, Word right) { return left & ~right; });
 
@@ -394,3 +437,87 @@ void PackedStateSet::mask_unused_bits() noexcept
 }
 
 } // namespace symbolic
+
+namespace symbolic::detail {
+
+// The sets share a universe. Returns whether any bit was added.
+bool PackedStateSetWordWriter::unite_and_check_growth(
+    PackedStateSet& domain, const PackedStateSet& additions) noexcept
+{
+#if defined(_OPENMP)
+    if (domain.universe_->use_simd) {
+        return unite_and_check_growth_simd(domain.words_, additions.words_);
+    }
+#endif
+
+    PackedStateSet::Word growth = 0;
+    for (std::size_t i = 0; i < domain.words_.size(); ++i) {
+        const auto current = domain.words_[i];
+        const auto added = additions.words_[i];
+        growth |= added & ~current;
+        domain.words_[i] = current | added;
+    }
+    return growth != 0;
+}
+
+// The sets are distinct and compatible, and layer is a subset of candidates.
+PackedStateSetWordWriter::LayerProgress PackedStateSetWordWriter::consume_layer(
+    PackedStateSet& domain, PackedStateSet& candidates, const PackedStateSet& layer) noexcept
+{
+#if defined(_OPENMP)
+    if (domain.universe_->use_simd) {
+        return consume_layer_simd(domain.words_, candidates.words_, layer.words_);
+    }
+#endif
+
+    PackedStateSet::Word added = 0;
+    PackedStateSet::Word remaining = 0;
+    for (std::size_t i = 0; i < domain.words_.size(); ++i) {
+        const auto gain = layer.words_[i];
+        const auto candidates_left = candidates.words_[i] & ~gain;
+        domain.words_[i] |= gain;
+        candidates.words_[i] = candidates_left;
+        added |= gain;
+        remaining |= candidates_left;
+    }
+    return {added != 0, remaining != 0};
+}
+
+// Distinct sets. The source excludes state zero and the shifted source
+// universe fits in the destination.
+void PackedStateSetWordWriter::add_shifted(
+    PackedStateSet& destination, const PackedStateSet& source, std::uint64_t offset) noexcept
+{
+    using Word = PackedStateSet::Word;
+    const auto word_offset = static_cast<std::size_t>(offset / 64u);
+    const auto shift = static_cast<unsigned>(offset % 64u);
+    const auto& input = source.words_;
+    auto* output = destination.words_.data() + word_offset;
+
+#if defined(_OPENMP)
+    if (destination.universe_->use_simd) {
+        add_shifted_simd(output, input, shift);
+        return;
+    }
+#endif
+
+    if (shift == 0) {
+        for (std::size_t i = 0; i < input.size(); ++i) {
+            output[i] |= input[i];
+        }
+        return;
+    }
+
+    Word carry = 0;
+    for (std::size_t i = 0; i < input.size(); ++i) {
+        const Word word = input[i];
+        output[i] |= (word << shift) | carry;
+        carry = word >> (64u - shift);
+    }
+    // A nonzero carry comes from valid bits, so the next word exists.
+    if (carry != 0) {
+        output[input.size()] |= carry;
+    }
+}
+
+} // namespace symbolic::detail

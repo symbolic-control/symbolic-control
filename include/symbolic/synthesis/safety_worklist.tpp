@@ -59,7 +59,7 @@ Result<typename Builder::Policy> synthesize_safety_controller_worklist_impl(
         const WorklistStateMap state_map(
             safe, options.indexing == WorklistIndexing::admissible_only, memory);
         auto index_result = detail::make_reverse_transition_index(
-            transitions, state_map, {}, memory);
+            transitions, state_map, {}, memory, options.index_worker_count);
         if (!index_result) {
             return Return::failure(std::move(index_result).error());
         }

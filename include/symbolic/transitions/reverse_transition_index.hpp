@@ -6,6 +6,7 @@
 #pragma once
 
 #include <algorithm>
+#include <atomic>
 #include <bit>
 #include <cstddef>
 #include <cstdint>
@@ -24,33 +25,42 @@ namespace symbolic::detail {
 
 struct WorklistDoesNotFit : std::bad_alloc {};
 
-// Counts live allocation requests, including both buffers during growth.
+// Counts live allocation requests across all workers, including both
+// buffers during growth.
 class WorklistMemory final : public std::pmr::memory_resource {
 public:
     explicit WorklistMemory(std::size_t bytes) noexcept : available_(bytes) {}
 
 private:
     void* do_allocate(std::size_t bytes, std::size_t alignment) override {
-        if (bytes > available_) {
-            throw WorklistDoesNotFit{};
+        auto available = available_.load(std::memory_order_relaxed);
+        do {
+            if (bytes > available) {
+                throw WorklistDoesNotFit{};
+            }
+        } while (!available_.compare_exchange_weak(
+            available, available - bytes, std::memory_order_relaxed));
+
+        try {
+            return std::pmr::new_delete_resource()->allocate(bytes, alignment);
+        } catch (...) {
+            available_.fetch_add(bytes, std::memory_order_relaxed);
+            throw;
         }
-        void* pointer = std::pmr::new_delete_resource()->allocate(bytes, alignment);
-        available_ -= bytes;
-        return pointer;
     }
 
     void do_deallocate(
         void* pointer, std::size_t bytes, std::size_t alignment) override
     {
         std::pmr::new_delete_resource()->deallocate(pointer, bytes, alignment);
-        available_ += bytes;
+        available_.fetch_add(bytes, std::memory_order_relaxed);
     }
 
     bool do_is_equal(const std::pmr::memory_resource& other) const noexcept override {
         return this == &other;
     }
 
-    std::size_t available_;
+    std::atomic_size_t available_;
 };
 
 // The caller has checked the universe and the identifier range.
@@ -151,6 +161,8 @@ struct ReverseTransitionIndex {
 
 // Preconditions: matching universes, positive command count, and no state zero
 // in admissible. An empty terminal view includes every admissible source.
+// Above one worker, the provider must support concurrent queries and
+// workspace creation.
 // Throws WorklistDoesNotFit for the configured budget or index-width limit.
 template<SuccessorProvider Transitions>
 [[nodiscard]]
@@ -158,7 +170,8 @@ Result<ReverseTransitionIndex> make_reverse_transition_index(
     const Transitions& transitions,
     const WorklistStateMap& state_map,
     std::span<const PackedStateSet::Word> terminal,
-    WorklistMemory& memory);
+    WorklistMemory& memory,
+    std::size_t worker_count = 1);
 
 } // namespace symbolic::detail
 

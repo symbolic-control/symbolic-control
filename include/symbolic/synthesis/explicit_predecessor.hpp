@@ -23,6 +23,16 @@
 
 namespace symbolic {
 
+enum class PredecessorBackend {
+    cpp_threads, ///< Uses the existing C++ thread launcher.
+    openmp      ///< Uses the optional OpenMP runtime.
+};
+
+struct PredecessorExecution {
+    std::size_t worker_count = 1; ///< Maximum participants, including the caller.
+    PredecessorBackend backend = PredecessorBackend::cpp_threads;
+};
+
 /**
  * @brief Computes predecessors and command witnesses by successor traversal.
  *
@@ -75,6 +85,12 @@ public:
         Workspace(Workspace&&) = default;
         Workspace& operator=(Workspace&&) = delete;
 
+        /** @brief Participants in the most recent scan, or zero before a scan. */
+        [[nodiscard]]
+        std::size_t last_worker_count() const noexcept {
+            return last_worker_count_;
+        }
+
     private:
         friend class ExplicitPredecessor;
 
@@ -86,6 +102,7 @@ public:
         typename Transitions::Workspace transition_workspace_;
         std::vector<typename Transitions::Workspace> additional_workspaces_;
         std::optional<detail::DenseCommandTable> command_hints_;
+        std::size_t last_worker_count_ = 0;
     };
 
     /**
@@ -128,6 +145,21 @@ public:
         std::reference_wrapper<const Transitions> transitions,
         std::reference_wrapper<const Set> universe_reference,
         std::size_t worker_count);
+
+    /**
+     * @brief Selects the parallel backend and worker limit.
+     *
+     * A limit of one uses the direct serial scan. The OpenMP runtime can use
+     * fewer workers, and a caller already in an OpenMP region uses one.
+     * Requesting OpenMP requires a library built with OPENMP=1.
+     *
+     * @pre Dependencies support concurrent queries for limits above one.
+     */
+    [[nodiscard]]
+    static Result<ExplicitPredecessor> create(
+        std::reference_wrapper<const Transitions> transitions,
+        std::reference_wrapper<const Set> universe_reference,
+        PredecessorExecution execution);
 
     ExplicitPredecessor(const ExplicitPredecessor&) = default;
     ExplicitPredecessor(ExplicitPredecessor&&) noexcept = default;
@@ -252,8 +284,8 @@ public:
      * @note Concurrent calls require independent output/workspace storage,
      *       stable inputs, and thread-safe transition dependencies.
      * @note In serial mode adds no allocation beyond dependency operations
-     *       and errors. Parallel scans start workers for calls spanning
-     *       multiple candidate words.
+     *       and errors. Parallel scans are used for calls spanning multiple
+     *       nonempty candidate words when configured and supported by the callback.
      */
     [[nodiscard]]
     Result<void> compute(
@@ -358,14 +390,14 @@ private:
     ExplicitPredecessor(
         const Transitions& transitions,
         const Set& universe_reference,
-        std::size_t worker_count) noexcept
+        PredecessorExecution execution) noexcept
         : transitions_(&transitions),
           universe_reference_(&universe_reference),
-          worker_count_(worker_count) {}
+          execution_(execution) {}
 
     const Transitions* transitions_;
     const Set* universe_reference_;
-    std::size_t worker_count_;
+    PredecessorExecution execution_;
 };
 
 } // namespace symbolic

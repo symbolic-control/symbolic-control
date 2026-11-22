@@ -22,6 +22,8 @@
 #include <symbolic/core/error.hpp>
 #include <symbolic/core/ids.hpp>
 #include <symbolic/core/result.hpp>
+#include <symbolic/execution/detail/openmp_chunks.hpp>
+#include <symbolic/execution/openmp.hpp>
 #include <symbolic/sets/detail/packed_state_set_word_writer.hpp>
 
 namespace symbolic {
@@ -97,6 +99,16 @@ ExplicitPredecessor<Transitions>::create(
     std::reference_wrapper<const Set> universe_reference,
     std::size_t worker_count)
 {
+    return create(transitions, universe_reference, PredecessorExecution{worker_count});
+}
+
+template<SuccessorProvider Transitions>
+Result<ExplicitPredecessor<Transitions>>
+ExplicitPredecessor<Transitions>::create(
+    std::reference_wrapper<const Transitions> transitions,
+    std::reference_wrapper<const Set> universe_reference,
+    PredecessorExecution execution)
+{
     const auto& provider = transitions.get();
     const auto& universe = universe_reference.get();
 
@@ -117,7 +129,7 @@ ExplicitPredecessor<Transitions>::create(
         });
     }
 
-    if (worker_count == 0) {
+    if (execution.worker_count == 0) {
         return Result<ExplicitPredecessor>::failure(Error{
             ErrorCode::invalid_argument,
             "ExplicitPredecessor::create",
@@ -125,8 +137,26 @@ ExplicitPredecessor<Transitions>::create(
         });
     }
 
-    return Result<ExplicitPredecessor>::success(ExplicitPredecessor(
-        provider, universe, std::min(worker_count, universe.words().size())));
+    switch (execution.backend) {
+    case PredecessorBackend::cpp_threads:
+        break;
+    case PredecessorBackend::openmp:
+        if (!openmp_available()) {
+            return Result<ExplicitPredecessor>::failure({
+                ErrorCode::unsupported_configuration, "ExplicitPredecessor::create",
+                "Build with OPENMP=1 to select the OpenMP backend."
+            });
+        }
+        break;
+    default:
+        return Result<ExplicitPredecessor>::failure({
+            ErrorCode::invalid_argument, "ExplicitPredecessor::create",
+            "Unknown predecessor backend."
+        });
+    }
+
+    execution.worker_count = std::min(execution.worker_count, universe.words().size());
+    return Result<ExplicitPredecessor>::success(ExplicitPredecessor(provider, universe, execution));
 }
 
 template<SuccessorProvider Transitions>
@@ -147,8 +177,11 @@ ExplicitPredecessor<Transitions>::make_workspace() const
         }
 
         Workspace workspace(transitions_, std::move(first).value());
-        workspace.additional_workspaces_.reserve(worker_count_ - 1);
-        for (std::size_t worker = 1; worker < worker_count_; ++worker) {
+        const auto worker_count = execution_.backend == PredecessorBackend::openmp
+            ? detail::openmp_worker_limit(execution_.worker_count)
+            : execution_.worker_count;
+        workspace.additional_workspaces_.reserve(worker_count - 1);
+        for (std::size_t worker = 1; worker < worker_count; ++worker) {
             auto next = transitions_->make_workspace();
             if (!next) {
                 return failure(std::move(next).error());
@@ -414,7 +447,7 @@ Result<void> ExplicitPredecessor<Transitions>::compute_with_witnesses_impl(
         detail::witness_ignores_output<std::remove_cvref_t<OnWitness>>;
     if constexpr (batch_output) {
         const auto workers = std::min(
-            worker_count_, workspace.additional_workspaces_.size() + 1);
+            execution_.worker_count, workspace.additional_workspaces_.size() + 1);
         if (workers > 1) {
             const auto words = candidates.words();
             const auto nonzero = [](Set::Word word) { return word != 0; };
@@ -429,6 +462,7 @@ Result<void> ExplicitPredecessor<Transitions>::compute_with_witnesses_impl(
         output.clear();
     }
 
+    workspace.last_worker_count_ = 1;
     return scan_words<batch_output, PruneCommands>(
         target.words(), candidates.words(), output, 0, candidates.words().size(),
         workspace.transition_workspace_, hints, on_witness);
@@ -526,14 +560,6 @@ Result<void> ExplicitPredecessor<Transitions>::compute_parallel(
     const std::size_t extra_words = candidate_words.size() % worker_count;
     constexpr auto operation = "ExplicitPredecessor::compute";
 
-    std::fenv_t environment{};
-    if (std::fegetenv(&environment) != 0) {
-        return Result<void>::failure({
-            ErrorCode::backend_failure, operation,
-            "Unable to read the caller's floating-point environment."
-        });
-    }
-
     try {
         std::vector<Chunk> chunks;
         chunks.reserve(worker_count);
@@ -544,10 +570,10 @@ Result<void> ExplicitPredecessor<Transitions>::compute_parallel(
             begin = end;
         }
 
-        const auto run = [&](std::size_t index) {
+        const auto run = [&](std::size_t index, const std::fenv_t* environment) noexcept {
             auto& chunk = chunks[index];
             try {
-                if (index != 0 && std::fesetenv(&environment) != 0) {
+                if (environment != nullptr && std::fesetenv(environment) != 0) {
                     chunk.error.emplace(Error{
                         ErrorCode::backend_failure, operation,
                         "Unable to initialize a worker's floating-point environment."
@@ -583,14 +609,31 @@ Result<void> ExplicitPredecessor<Transitions>::compute_parallel(
             }
         };
 
-        {
+        if (execution_.backend == PredecessorBackend::openmp) {
+            auto team = detail::run_openmp_chunks(worker_count, worker_count,
+                [&](std::size_t index) noexcept { run(index, nullptr); });
+            if (!team) {
+                return Result<void>::failure(std::move(team).error());
+            }
+            workspace.last_worker_count_ = team.value();
+        } else {
+            std::fenv_t environment{};
+            if (std::fegetenv(&environment) != 0) {
+                return Result<void>::failure({
+                    ErrorCode::backend_failure, operation,
+                    "Unable to read the caller's floating-point environment."
+                });
+            }
             std::vector<std::jthread> workers;
             workers.reserve(worker_count - 1);
             for (std::size_t index = 1; index < worker_count; ++index) {
-                workers.emplace_back(run, index);
+                workers.emplace_back(run, index, &environment);
             }
-            run(0);
-        } // Join all workers before reading their output or invoking callbacks.
+            run(0, nullptr);
+            workspace.last_worker_count_ = worker_count;
+        }
+
+        // All workers have finished before output or callbacks are read.
 
         const auto accepted_words = output.words();
         for (auto& chunk : chunks) {

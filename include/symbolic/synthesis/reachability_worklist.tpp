@@ -94,7 +94,7 @@ Result<typename Builder::Policy> synthesize_reachability_controller_worklist_imp
         std::size_t terminal_count = 0;
         {
             auto index_result = detail::make_reverse_transition_index(
-                transitions, state_map, domain.words(), memory);
+                transitions, state_map, domain.words(), memory, options.index_worker_count);
             if (!index_result) {
                 return Return::failure(std::move(index_result).error());
             }

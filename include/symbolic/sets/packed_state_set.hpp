@@ -16,6 +16,11 @@
 
 namespace symbolic {
 
+enum class PackedSetSimd {
+    off,    ///< Uses the ordinary loops with the compiler's normal optimization.
+    openmp  ///< Enables explicit OpenMP SIMD for eligible packed word operations.
+};
+
 namespace detail {
 struct PackedStateSetWordWriter;
 }
@@ -72,6 +77,16 @@ public:
     [[nodiscard]]
     static Result<PackedStateSet> create(
         std::uint64_t ordinary_state_count);
+
+    /**
+     * @brief Creates a universe with a selectable packed-word SIMD mode.
+     *
+     * Compatible sets and copies inherit this mode. Explicit SIMD needs a
+     * library built with OPENMP=1 and does not create worker threads.
+     */
+    [[nodiscard]]
+    static Result<PackedStateSet> create(
+        std::uint64_t ordinary_state_count, PackedSetSimd simd);
 
     /**
      * @brief Copies membership storage and shares universe identity.
@@ -226,6 +241,7 @@ private:
     /** @brief Immutable metadata whose identity defines compatibility. */
     struct Universe {
         std::uint64_t ordinary_state_count;
+        bool use_simd;
     };
 
     PackedStateSet(

@@ -53,3 +53,38 @@ to map each admissible successor to its row. A cutoff in strict mode reports
 Compare fused updates with the same packed state sets and predecessor strategy
 in both runs. Record the number of reachability layers and check that both
 modes select the same progress commands.
+
+### OpenMP worker and SIMD ablations
+
+`make OPENMP=1 check` builds and tests the OpenMP profile in a separate
+build directory. The default build requires only the C++ thread backend.
+A request for the OpenMP backend or explicit packed SIMD requires the
+OpenMP profile. Run both profiles to exercise option validation.
+
+| Control | Serial or ordinary path | OpenMP path |
+| --- | --- | --- |
+| On-demand predecessor | `PredecessorExecution{1}` for serial or `PredecessorExecution{n}` for C++ threads | `PredecessorExecution{n, PredecessorBackend::openmp}` in `ExplicitPredecessor::create` |
+| Reverse-index construction | `WorklistOptions::index_worker_count = 1` | Set `index_worker_count` above one |
+| Packed state-set operations | `PackedSetSimd::off` | `PackedSetSimd::openmp` in `PackedStateSet::create` |
+
+Limits include the calling thread. OpenMP honors the process's processor
+availability and runtime thread limit. An existing OpenMP team can call
+the same operations without creating nested teams. For direct predecessor
+benchmarks, read `Workspace::last_worker_count()` after the scan.
+
+Workers query the fixed relation with independent workspaces. Use
+thread-safe model and label providers, hold compiler options and cache
+budget fixed, and compare C++ and OpenMP at the same actual worker count.
+Disable the successor cache for a scheduling-only comparison. Use a
+positive worklist budget with fallback disabled when timing index
+construction. The budget includes all workers' edge staging allocations.
+The ordered merge and worklist frontier run after staging.
+
+Use `make OPENMP=1 NATIVE=1 AUTOVEC=0` for a matched scalar and explicit
+SIMD comparison. GCC then disables automatic loop and SLP vectorization
+for the ordinary kernels. The dedicated OpenMP SIMD translation unit
+keeps its vectorizer enabled. Compare with `AUTOVEC=1` as well to
+measure the gain over ordinary compiler-generated vectorization.
+Packed SIMD applies to set combinations, fused reachability updates, and
+the packed automaton product lift. Sets sharing a universe inherit its
+SIMD choice. SIMD experiments can use one CPU worker.

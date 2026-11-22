@@ -1,3 +1,4 @@
+#include <symbolic/execution/openmp.hpp>
 #include <symbolic/synthesis/explicit_predecessor.hpp>
 
 #include <atomic>
@@ -98,13 +99,13 @@ struct RangeCursor : StateCursor {
     }
 };
 
-void check_packed_ranges_and_workers() {
+void check_packed_ranges_and_workers(PredecessorBackend backend, int rounding) {
     std::fenv_t saved{};
-    check(std::fegetenv(&saved) == 0 && std::fesetround(FE_UPWARD) == 0,
+    check(std::fegetenv(&saved) == 0 && std::fesetround(rounding) == 0,
           "Unable to select the test rounding mode");
 
-    const StateCursor scalar{FE_UPWARD};
-    const RangeCursor ranged{{FE_UPWARD}};
+    const StateCursor scalar{rounding};
+    const RangeCursor ranged{{rounding}};
     auto target = value(PackedStateSet::create(scalar.ordinary_state_count()));
     auto candidates = value(target.make_empty());
     auto serial_output = value(target.make_empty());
@@ -115,15 +116,23 @@ void check_packed_ranges_and_workers() {
     }
 
     using Parallel = ExplicitPredecessor<RangeCursor>;
-    const auto invalid_workers = Parallel::create(std::cref(ranged), std::cref(target), 0);
+    const auto invalid_workers = Parallel::create(std::cref(ranged), std::cref(target), PredecessorExecution{0, backend});
     check(!invalid_workers && invalid_workers.error().code == ErrorCode::invalid_argument,
           "A zero worker count was accepted");
     const auto serial = value(ExplicitPredecessor<StateCursor>::create(
         std::cref(scalar), std::cref(target)));
-    const auto parallel = value(Parallel::create(std::cref(ranged), std::cref(target), 3));
+    const auto parallel = value(Parallel::create(std::cref(ranged), std::cref(target), PredecessorExecution{3, backend}));
     auto serial_workspace = value(serial.make_workspace());
     auto parallel_workspace = value(parallel.make_workspace());
+    check(parallel_workspace.last_worker_count() == 0, "A fresh workspace reports a previous team");
 
+    const auto single = value(Parallel::create(
+        std::cref(ranged), std::cref(target), PredecessorExecution{1, backend}));
+    auto single_workspace = value(single.make_workspace());
+    value(single.compute(target, candidates, parallel_output, single_workspace));
+    check(single_workspace.last_worker_count() == 1, "A one-worker selection created a team");
+
+    bool used_workers = false;
     for (const std::uint64_t hole : {0, 8, 63, 64, 127, 128, 191, 192, 193, 194}) {
         value(target.set(StateId{hole}, false));
 
@@ -147,6 +156,9 @@ void check_packed_ranges_and_workers() {
               "Parallel range evaluation changed the serial output or witnesses");
 
         value(parallel.compute(target, candidates, parallel_output, parallel_workspace));
+        const auto actual_workers = parallel_workspace.last_worker_count();
+        check(actual_workers > 0 && actual_workers <= 3, "The scan exceeded the worker limit");
+        used_workers |= actual_workers > 1;
         check(value(serial_output.equals(parallel_output)), "Plain parallel compute disagreed");
 
         // Public callbacks can inspect partial output even with parallelism configured.
@@ -160,12 +172,15 @@ void check_packed_ranges_and_workers() {
                 }
                 return Result<void>::success();
             }));
+        check(parallel_workspace.last_worker_count() == 1, "Observable output was updated in parallel");
 
         value(target.set(StateId{hole}));
     }
 
-    check(ranged.worker_queries.load() > 0 && ranged.range_queries.load() > 0,
-          "Packed range queries did not run on workers");
+    check(ranged.range_queries.load() > 0 && (!used_workers || ranged.worker_queries.load() > 0),
+          "Packed range queries bypassed the chosen workers");
+    check(backend != PredecessorBackend::cpp_threads || used_workers,
+          "The existing C++ launcher did not create its team");
 
     // Compare increasing command hints across genuinely decreasing targets.
     auto pruned_workspace = value(parallel.make_workspace());
@@ -189,15 +204,15 @@ void check_packed_ranges_and_workers() {
               "Parallel safety pruning changed membership or witness order");
     }
 
-    const RangeCursor invalid_range{{FE_UPWARD}, true};
+    const RangeCursor invalid_range{{rounding}, true};
     const auto invalid = value(Parallel::create(std::cref(invalid_range), std::cref(target)));
     auto invalid_workspace = value(invalid.make_workspace());
     const auto out_of_range = invalid.find(StateId{5}, target, invalid_workspace);
     check(!out_of_range && out_of_range.error().code == ErrorCode::internal_invariant_violation,
           "Out-of-range successor interval was accepted");
 
-    const RangeCursor failing{{FE_UPWARD, std::this_thread::get_id(), StateId{200}}};
-    const auto fails = value(Parallel::create(std::cref(failing), std::cref(target), 3));
+    const RangeCursor failing{{rounding, std::this_thread::get_id(), StateId{200}}};
+    const auto fails = value(Parallel::create(std::cref(failing), std::cref(target), PredecessorExecution{3, backend}));
     auto failing_workspace = value(fails.make_workspace());
     const auto worker_error = fails.compute(target, candidates, parallel_output, failing_workspace);
     check(!worker_error && worker_error.error().code == ErrorCode::numerical_failure &&
@@ -211,7 +226,19 @@ void check_packed_ranges_and_workers() {
 
 int main() {
     try {
-        check_packed_ranges_and_workers();
+        check_packed_ranges_and_workers(PredecessorBackend::cpp_threads, FE_UPWARD);
+        if (openmp_available()) {
+            // Reuse runtime threads after changing the caller's rounding mode.
+            check_packed_ranges_and_workers(PredecessorBackend::openmp, FE_UPWARD);
+            check_packed_ranges_and_workers(PredecessorBackend::openmp, FE_DOWNWARD);
+        } else {
+            const RangeCursor cursor{{FE_TONEAREST}};
+            const auto target = value(PackedStateSet::create(cursor.ordinary_state_count()));
+            const auto unavailable = ExplicitPredecessor<RangeCursor>::create(
+                std::cref(cursor), std::cref(target), PredecessorExecution{2, PredecessorBackend::openmp});
+            check(!unavailable && unavailable.error().code == ErrorCode::unsupported_configuration,
+                  "A build without OpenMP accepted its backend");
+        }
         std::cout << "Packed successor and parallel predecessor checks passed\n";
     } catch (const std::exception& error) {
         std::cerr << "FAIL: " << error.what() << '\n';

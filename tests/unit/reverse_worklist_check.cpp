@@ -1,4 +1,5 @@
 #include <symbolic/controllers/dense_policy_builder.hpp>
+#include <symbolic/execution/openmp.hpp>
 #include <symbolic/synthesis/explicit_predecessor.hpp>
 #include <symbolic/synthesis/reachability.hpp>
 #include <symbolic/synthesis/reachability_controller.hpp>
@@ -388,12 +389,18 @@ void safety_checks() {
 struct SparseChain {
     using Workspace = std::optional<StateId>;
     static constexpr StateId low{64}, middle{4096}, high{200003};
+    std::optional<StateId> fail_at;
 
     std::uint64_t ordinary_state_count() const noexcept { return high.value; }
     std::uint64_t command_count() const noexcept { return 2; }
     Result<Workspace> make_workspace() const { return Result<Workspace>::success({}); }
 
     Result<void> start(StateId state, CommandId command, Workspace& workspace) const {
+        if (state == fail_at) {
+            return Result<void>::failure({
+                ErrorCode::backend_failure, "SparseChain::start", "Injected index source failure."
+            });
+        }
         if (command == CommandId{1}) {
             if (state == high) {
                 workspace = middle;
@@ -413,9 +420,9 @@ struct SparseChain {
     }
 };
 
-void sparse_index_checks() {
-    const SparseChain graph;
-    auto admissible = value(PackedStateSet::create(graph.ordinary_state_count()));
+void sparse_index_checks(PackedSetSimd simd) {
+    const SparseChain graph{};
+    auto admissible = value(PackedStateSet::create(graph.ordinary_state_count(), simd));
     auto target = value(admissible.make_empty());
     for (const auto state : {SparseChain::low, SparseChain::middle, SparseChain::high}) {
         value(admissible.set(state));
@@ -448,6 +455,40 @@ void sparse_index_checks() {
         graph, admissible, builder(admissible), compact)));
     check_same_policy(safe, value(synthesize_safety_controller_worklist(
         graph, admissible, builder(admissible), WorklistOptions{1, WorklistIndexing::admissible_only})));
+    const auto fused_domain = value(compute_reachability_domain(
+        predecessor, target, admissible, ReachabilitySetUpdates::fused));
+    check(value(fused_domain.equals(reference.winning_domain())),
+          "Fused domain did not preserve the sparse reachability chain");
+
+    constexpr WorklistOptions parallel{
+        4096, WorklistIndexing::admissible_only, false, 3
+    };
+    if (!openmp_available()) {
+        const auto unavailable = synthesize_safety_controller_worklist(
+            graph, admissible, builder(admissible), parallel);
+        check(!unavailable && unavailable.error().code == ErrorCode::unsupported_configuration,
+              "A build without OpenMP accepted multiple index workers");
+        return;
+    }
+
+    for (const auto layout : {WorklistIndexing::full, WorklistIndexing::admissible_only}) {
+        const WorklistOptions indexed{8 * ample_budget, layout, false, 3};
+        check_same_policy(reference, value(synthesize_reachability_controller_worklist(
+            graph, target, admissible, builder(admissible), indexed)));
+        check_same_policy(safe, value(synthesize_safety_controller_worklist(
+            graph, admissible, builder(admissible), indexed)));
+    }
+
+    const auto worker_failure = synthesize_reachability_controller_worklist(
+        SparseChain{SparseChain::high}, target, admissible, builder(admissible), parallel);
+    check(!worker_failure && worker_failure.error().code == ErrorCode::backend_failure &&
+              worker_failure.error().message.find("state 200003") != std::string::npos,
+          "The parallel index lost the worker error or its physical state");
+    const auto cutoff = synthesize_safety_controller_worklist(
+        graph, admissible, builder(admissible),
+        WorklistOptions{80, WorklistIndexing::admissible_only, false, 3});
+    check(!cutoff && cutoff.error().code == ErrorCode::resource_exhausted,
+          "The parallel index exceeded its shared budget");
 }
 
 void exhaustive_checks() {
@@ -495,7 +536,10 @@ int main() {
         reachability_witness_checks();
         empty_safety_checks();
         safety_checks();
-        sparse_index_checks();
+        sparse_index_checks(PackedSetSimd::off);
+        if (openmp_available()) {
+            sparse_index_checks(PackedSetSimd::openmp);
+        }
         exhaustive_checks();
         std::cout << "Reverse worklist and safety witness checks passed"
                   << " (131,072 reachability cases and 16,384 safety cases)\n";

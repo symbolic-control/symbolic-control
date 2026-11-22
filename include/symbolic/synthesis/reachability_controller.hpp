@@ -204,6 +204,11 @@ Result<typename Builder::Policy> synthesize_reachability_controller_worklist(
  *
  * A positive budget with allow_fallback disabled returns
  * ErrorCode::resource_exhausted if the worklist does not fit.
+ *
+ * Index construction uses OpenMP when index_worker_count exceeds one.
+ * Providers must then support concurrent queries and workspace creation.
+ * The shared budget covers staging buffers. Frontier propagation runs
+ * after the index is complete.
  */
 template<SuccessorProvider Transitions, PolicyBuilder Builder>
     requires std::same_as<typename Builder::Set, PackedStateSet>
