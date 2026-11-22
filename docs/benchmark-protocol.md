@@ -88,3 +88,21 @@ measure the gain over ordinary compiler-generated vectorization.
 Packed SIMD applies to set combinations, fused reachability updates, and
 the packed automaton product lift. Sets sharing a universe inherit its
 SIMD choice. SIMD experiments can use one CPU worker.
+
+### Parallel predecessor witness storage
+
+Set `PredecessorExecution::witness_storage` to
+`ParallelWitnessStorage::compact_reuse` to reuse per-worker witness buffers.
+The `per_pass` mode keeps the temporary wide buffers for comparison. Keep
+the backend, actual worker count, and safety witness strategy fixed.
+
+Compact buffers store 1, 2, 4, or 8 bytes per accepted command according to
+the number of available commands. Compare the first pass and later passes
+using the same workspace. `Workspace::retained_witness_bytes()` measures
+the retained compact payload after a pass. Peak RSS also accounts for
+temporary allocations.
+
+With safety command pruning enabled, compact mode reads the accepted
+commands from the pruning hints after the parallel scan. Test pruning on
+and off separately. In both cases the replay runs on the caller in state
+order.

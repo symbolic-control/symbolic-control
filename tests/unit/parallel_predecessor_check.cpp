@@ -99,7 +99,9 @@ struct RangeCursor : StateCursor {
     }
 };
 
-void check_packed_ranges_and_workers(PredecessorBackend backend, int rounding) {
+void check_packed_ranges_and_workers(
+    PredecessorBackend backend, int rounding, ParallelWitnessStorage storage)
+{
     std::fenv_t saved{};
     check(std::fegetenv(&saved) == 0 && std::fesetround(rounding) == 0,
           "Unable to select the test rounding mode");
@@ -121,7 +123,8 @@ void check_packed_ranges_and_workers(PredecessorBackend backend, int rounding) {
           "A zero worker count was accepted");
     const auto serial = value(ExplicitPredecessor<StateCursor>::create(
         std::cref(scalar), std::cref(target)));
-    const auto parallel = value(Parallel::create(std::cref(ranged), std::cref(target), PredecessorExecution{3, backend}));
+    const PredecessorExecution execution{3, backend, storage};
+    const auto parallel = value(Parallel::create(std::cref(ranged), std::cref(target), execution));
     auto serial_workspace = value(serial.make_workspace());
     auto parallel_workspace = value(parallel.make_workspace());
     check(parallel_workspace.last_worker_count() == 0, "A fresh workspace reports a previous team");
@@ -131,6 +134,9 @@ void check_packed_ranges_and_workers(PredecessorBackend backend, int rounding) {
     auto single_workspace = value(single.make_workspace());
     value(single.compute(target, candidates, parallel_output, single_workspace));
     check(single_workspace.last_worker_count() == 1, "A one-worker selection created a team");
+    value(parallel.compute(target, candidates, parallel_output, parallel_workspace));
+    check(parallel_workspace.retained_witness_bytes() == 0,
+          "A scan without a witness callback allocated command buffers");
 
     bool used_workers = false;
     for (const std::uint64_t hole : {0, 8, 63, 64, 127, 128, 191, 192, 193, 194}) {
@@ -154,6 +160,11 @@ void check_packed_ranges_and_workers(PredecessorBackend backend, int rounding) {
             }}));
         check(value(serial_output.equals(parallel_output)) && expected == reported,
               "Parallel range evaluation changed the serial output or witnesses");
+        if (storage == ParallelWitnessStorage::compact_reuse &&
+            parallel_workspace.last_worker_count() > 1) {
+            check(parallel_workspace.retained_witness_bytes() >= reported.size(),
+                  "The parallel witness buffer lost its capacity");
+        }
 
         value(parallel.compute(target, candidates, parallel_output, parallel_workspace));
         const auto actual_workers = parallel_workspace.last_worker_count();
@@ -182,6 +193,37 @@ void check_packed_ranges_and_workers(PredecessorBackend backend, int rounding) {
     check(backend != PredecessorBackend::cpp_threads || used_workers,
           "The existing C++ launcher did not create its team");
 
+    const auto capacity = parallel_workspace.retained_witness_bytes();
+    const auto rejected = parallel.compute_with_witnesses(
+        target, candidates, parallel_output, parallel_workspace,
+        detail::WitnessWithoutOutputAccess{[](StateId state, CommandId) {
+            if (state == StateId{2}) {
+                return Result<void>::failure({
+                    ErrorCode::backend_failure, "test witness callback", "Injected failure."
+                });
+            }
+            return Result<void>::success();
+        }});
+    check(!rejected && rejected.error().code == ErrorCode::backend_failure &&
+              rejected.error().message.find("candidate 2") != std::string::npos,
+          "Ordered replay lost the callback error or state");
+
+    auto sparse = value(target.make_empty());
+    value(sparse.set(StateId{2}));
+    value(sparse.set(StateId{193}));
+    std::vector<std::pair<StateId, CommandId>> sparse_witnesses;
+    value(parallel.compute_with_witnesses(target, sparse, parallel_output, parallel_workspace,
+        detail::WitnessWithoutOutputAccess{[&](StateId state, CommandId command) {
+            sparse_witnesses.emplace_back(state, command);
+            return Result<void>::success();
+        }}));
+    check(value(sparse.equals(parallel_output)) &&
+              sparse_witnesses == std::vector<std::pair<StateId, CommandId>>{
+                  {StateId{2}, CommandId{2}}, {StateId{193}, CommandId{1}}},
+          "Reusing the workspace after a callback failure replayed stale commands");
+    check(parallel_workspace.retained_witness_bytes() >= capacity,
+          "Shrinking the candidate set released reusable capacity");
+
     // Compare increasing command hints across genuinely decreasing targets.
     auto pruned_workspace = value(parallel.make_workspace());
     for (const std::uint64_t hole : {0, 64, 8}) {
@@ -203,6 +245,8 @@ void check_packed_ranges_and_workers(PredecessorBackend backend, int rounding) {
         check(value(serial_output.equals(parallel_output)) && expected == reported,
               "Parallel safety pruning changed membership or witness order");
     }
+    check(pruned_workspace.retained_witness_bytes() == 0,
+          "Pruned replay allocated a separate retained command buffer");
 
     const RangeCursor invalid_range{{rounding}, true};
     const auto invalid = value(Parallel::create(std::cref(invalid_range), std::cref(target)));
@@ -212,9 +256,13 @@ void check_packed_ranges_and_workers(PredecessorBackend backend, int rounding) {
           "Out-of-range successor interval was accepted");
 
     const RangeCursor failing{{rounding, std::this_thread::get_id(), StateId{200}}};
-    const auto fails = value(Parallel::create(std::cref(failing), std::cref(target), PredecessorExecution{3, backend}));
+    const auto fails = value(Parallel::create(std::cref(failing), std::cref(target), execution));
     auto failing_workspace = value(fails.make_workspace());
-    const auto worker_error = fails.compute(target, candidates, parallel_output, failing_workspace);
+    const auto worker_error = fails.compute_with_witnesses(
+        target, candidates, parallel_output, failing_workspace,
+        detail::WitnessWithoutOutputAccess{[](StateId, CommandId) {
+            return Result<void>::success();
+        }});
     check(!worker_error && worker_error.error().code == ErrorCode::numerical_failure &&
               worker_error.error().message.find("candidate 200") != std::string::npos,
           "Transition failure from a worker lost its code or context");
@@ -222,16 +270,63 @@ void check_packed_ranges_and_workers(PredecessorBackend backend, int rounding) {
     check(std::fesetenv(&saved) == 0, "Unable to restore the test rounding mode");
 }
 
+struct LastCommandCursor {
+    using Workspace = std::optional<StateId>;
+    std::uint64_t last_command;
+
+    std::uint64_t ordinary_state_count() const noexcept { return 128; }
+    std::uint64_t command_count() const noexcept { return last_command; }
+    Result<Workspace> make_workspace() const { return Result<Workspace>::success(std::nullopt); }
+
+    Result<void> start(StateId state, CommandId command, Workspace& pending) const {
+        pending = command.value == last_command ? Workspace{state} : std::nullopt;
+        return Result<void>::success();
+    }
+
+    Result<std::optional<StateId>> next(Workspace& pending) const {
+        return Result<std::optional<StateId>>::success(std::exchange(pending, std::nullopt));
+    }
+};
+
+void check_wide_witnesses() {
+    auto candidates = value(PackedStateSet::create(128));
+    value(candidates.set(StateId{1}));
+    value(candidates.set(StateId{128}));
+    auto output = value(candidates.make_empty());
+    for (const std::uint64_t command_count : {255, 256, 65535, 65536}) {
+        const LastCommandCursor cursor{command_count};
+        const auto predecessor = value(ExplicitPredecessor<LastCommandCursor>::create(
+            std::cref(cursor), std::cref(candidates),
+            PredecessorExecution{2, PredecessorBackend::cpp_threads,
+                                 ParallelWitnessStorage::compact_reuse}));
+        auto workspace = value(predecessor.make_workspace());
+        std::uint64_t seen = 0;
+        value(predecessor.compute_with_witnesses(candidates, candidates, output, workspace,
+            detail::WitnessWithoutOutputAccess{[&](StateId, CommandId command) {
+                check(command.value == command_count, "The compact buffer truncated a witness");
+                ++seen;
+                return Result<void>::success();
+            }}));
+        check(seen == 2 && value(candidates.equals(output)),
+              "The compact buffer dropped a wide witness");
+    }
+}
+
 } // namespace
 
 int main() {
     try {
-        check_packed_ranges_and_workers(PredecessorBackend::cpp_threads, FE_UPWARD);
-        if (openmp_available()) {
-            // Reuse runtime threads after changing the caller's rounding mode.
-            check_packed_ranges_and_workers(PredecessorBackend::openmp, FE_UPWARD);
-            check_packed_ranges_and_workers(PredecessorBackend::openmp, FE_DOWNWARD);
-        } else {
+        for (const auto storage : {ParallelWitnessStorage::per_pass,
+                                   ParallelWitnessStorage::compact_reuse}) {
+            check_packed_ranges_and_workers(PredecessorBackend::cpp_threads, FE_UPWARD, storage);
+            if (openmp_available()) {
+                // Reuse runtime threads after changing the caller's rounding mode.
+                check_packed_ranges_and_workers(PredecessorBackend::openmp, FE_UPWARD, storage);
+                check_packed_ranges_and_workers(PredecessorBackend::openmp, FE_DOWNWARD, storage);
+            }
+        }
+        check_wide_witnesses();
+        if (!openmp_available()) {
             const RangeCursor cursor{{FE_TONEAREST}};
             const auto target = value(PackedStateSet::create(cursor.ordinary_state_count()));
             const auto unavailable = ExplicitPredecessor<RangeCursor>::create(

@@ -155,6 +155,14 @@ ExplicitPredecessor<Transitions>::create(
         });
     }
 
+    if (execution.witness_storage != ParallelWitnessStorage::per_pass &&
+        execution.witness_storage != ParallelWitnessStorage::compact_reuse) {
+        return Result<ExplicitPredecessor>::failure({
+            ErrorCode::invalid_argument, "ExplicitPredecessor::create",
+            "Unknown parallel witness storage."
+        });
+    }
+
     execution.worker_count = std::min(execution.worker_count, universe.words().size());
     return Result<ExplicitPredecessor>::success(ExplicitPredecessor(provider, universe, execution));
 }
@@ -546,6 +554,8 @@ Result<void> ExplicitPredecessor<Transitions>::compute_parallel(
 {
     constexpr bool report_witnesses =
         !std::same_as<std::remove_cvref_t<OnWitness>, detail::IgnoreWitness>;
+    const bool reuse_witnesses =
+        execution_.witness_storage == ParallelWitnessStorage::compact_reuse;
     struct Chunk {
         std::size_t begin;
         std::size_t end;
@@ -561,6 +571,17 @@ Result<void> ExplicitPredecessor<Transitions>::compute_parallel(
     constexpr auto operation = "ExplicitPredecessor::compute";
 
     try {
+        if constexpr (report_witnesses && !PruneCommands) {
+            auto& buffers = workspace.witness_buffers_;
+            if (reuse_witnesses && buffers.size() < worker_count) {
+                buffers.reserve(worker_count);
+                const auto commands = command_count();
+                while (buffers.size() < worker_count) {
+                    buffers.emplace_back(detail::DenseCommandTable::zeroed(0, commands));
+                }
+            }
+        }
+
         std::vector<Chunk> chunks;
         chunks.reserve(worker_count);
         std::size_t begin = 0;
@@ -581,15 +602,6 @@ Result<void> ExplicitPredecessor<Transitions>::compute_parallel(
                     return;
                 }
 
-                // Output words belong to exactly one worker. Retain only
-                // the commands, since output identifies the accepted states.
-                auto collect = [&chunk](StateId, CommandId command) {
-                    if constexpr (report_witnesses) {
-                        chunk.commands.push_back(command);
-                    }
-                    return Result<void>::success();
-                };
-
                 auto& local = index == 0
                     ? workspace.transition_workspace_
                     : workspace.additional_workspaces_[index - 1];
@@ -598,9 +610,44 @@ Result<void> ExplicitPredecessor<Transitions>::compute_parallel(
                 if constexpr (PruneCommands) {
                     hints = &*workspace.command_hints_;
                 }
-                auto result = scan_words<true, PruneCommands>(
-                    target_words, candidate_words, output, chunk.begin,
-                    chunk.end, local, hints, collect);
+                const auto scan = [&](auto collect) {
+                    return scan_words<true, PruneCommands>(
+                        target_words, candidate_words, output, chunk.begin,
+                        chunk.end, local, hints, collect);
+                };
+                auto result = [&] {
+                    if constexpr (report_witnesses) {
+                        if (!reuse_witnesses) {
+                            return scan([&chunk](StateId, CommandId command) {
+                                chunk.commands.push_back(command);
+                                return Result<void>::success();
+                            });
+                        }
+                        if constexpr (!PruneCommands) {
+                            return workspace.witness_buffers_[index].visit_entries([&](auto& entries) {
+                                using Entry = typename std::remove_reference_t<decltype(entries)>::value_type;
+                                // Update the append cursor on the worker's stack
+                                // and return the storage to the workspace afterward.
+                                auto local_entries = std::move(entries);
+                                local_entries.clear();
+                                try {
+                                    auto scanned = scan([&local_entries](StateId, CommandId command) {
+                                        local_entries.push_back(static_cast<Entry>(command.value));
+                                        return Result<void>::success();
+                                    });
+                                    entries = std::move(local_entries);
+                                    return scanned;
+                                } catch (...) {
+                                    entries = std::move(local_entries);
+                                    throw;
+                                }
+                            });
+                        }
+                    }
+                    // For pruned compact scans, accepted commands already
+                    // go into the state-indexed hint table.
+                    return scan(detail::IgnoreWitness{});
+                }();
                 if (!result) {
                     chunk.error.emplace(std::move(result).error());
                 }
@@ -636,7 +683,8 @@ Result<void> ExplicitPredecessor<Transitions>::compute_parallel(
         // All workers have finished before output or callbacks are read.
 
         const auto accepted_words = output.words();
-        for (auto& chunk : chunks) {
+        for (std::size_t worker = 0; worker < chunks.size(); ++worker) {
+            auto& chunk = chunks[worker];
             if (chunk.exception) {
                 std::rethrow_exception(chunk.exception);
             }
@@ -645,21 +693,50 @@ Result<void> ExplicitPredecessor<Transitions>::compute_parallel(
             }
 
             if constexpr (report_witnesses) {
-                auto command = chunk.commands.begin();
-                for (std::size_t index = chunk.begin; index < chunk.end; ++index) {
-                    auto remaining = accepted_words[index];
-                    while (remaining != 0) {
-                        const StateId state{
-                            static_cast<std::uint64_t>(index) * 64u +
-                            static_cast<std::uint64_t>(std::countr_zero(remaining))
-                        };
-                        auto reported = on_witness(state, *command++);
-                        if (!reported) {
-                            return detail::predecessor_candidate_error(
-                                std::move(reported).error(), state);
+                // Packed output supplies the state IDs in scan order.
+                const auto replay = [&](auto read_command) -> Result<void> {
+                    for (std::size_t index = chunk.begin; index < chunk.end; ++index) {
+                        auto remaining = accepted_words[index];
+                        while (remaining != 0) {
+                            const StateId state{
+                                static_cast<std::uint64_t>(index) * 64u +
+                                static_cast<std::uint64_t>(std::countr_zero(remaining))
+                            };
+                            auto reported = on_witness(state, read_command(state));
+                            if (!reported) {
+                                return detail::predecessor_candidate_error(
+                                    std::move(reported).error(), state);
+                            }
+                            remaining &= remaining - Set::Word{1};
                         }
-                        remaining &= remaining - Set::Word{1};
                     }
+                    return Result<void>::success();
+                };
+
+                const auto replay_sequence = [&](const auto& entries) {
+                    return replay([entry = entries.begin()](StateId) mutable {
+                        return CommandId{*entry++};
+                    });
+                };
+
+                auto replayed = [&] {
+                    if (!reuse_witnesses) {
+                        return replay_sequence(chunk.commands);
+                    }
+                    if constexpr (PruneCommands) {
+                        const auto& hints = *workspace.command_hints_;
+                        return hints.visit_entries([&](const auto& entries) {
+                            return replay([&entries](StateId state) {
+                                return CommandId{entries[static_cast<std::size_t>(state.value)]};
+                            });
+                        });
+                    } else {
+                        return std::as_const(workspace.witness_buffers_[worker])
+                            .visit_entries(replay_sequence);
+                    }
+                }();
+                if (!replayed) {
+                    return replayed;
                 }
             }
         }

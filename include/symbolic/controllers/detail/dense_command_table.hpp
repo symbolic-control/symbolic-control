@@ -14,8 +14,8 @@
 
 namespace symbolic::detail {
 
-// Owns one integer per state. The policy and builder validate indices and
-// command bounds before accessing the table.
+// Owns a width-selected sequence of command IDs. Callers validate indices
+// and command bounds before accessing the table.
 class DenseCommandTable {
     using Storage = std::variant<
         std::vector<std::uint8_t>,
@@ -87,6 +87,17 @@ public:
             using Entry = typename std::remove_reference_t<decltype(entries)>::value_type;
             entries[index] = static_cast<Entry>(command.value);
         }, entries_);
+    }
+
+    // Bulk access selects the integer width once for the entire operation.
+    template<class Visitor>
+    decltype(auto) visit_entries(Visitor&& visitor) {
+        return std::visit(std::forward<Visitor>(visitor), entries_);
+    }
+
+    template<class Visitor>
+    decltype(auto) visit_entries(Visitor&& visitor) const {
+        return std::visit(std::forward<Visitor>(visitor), entries_);
     }
 
     void clear() noexcept {

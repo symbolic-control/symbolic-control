@@ -28,9 +28,15 @@ enum class PredecessorBackend {
     openmp      ///< Uses the optional OpenMP runtime.
 };
 
+enum class ParallelWitnessStorage {
+    per_pass,       ///< Records wide command IDs in temporary buffers.
+    compact_reuse   ///< Reuses width-selected buffers or the safety pruning hints.
+};
+
 struct PredecessorExecution {
     std::size_t worker_count = 1; ///< Maximum participants, including the caller.
     PredecessorBackend backend = PredecessorBackend::cpp_threads;
+    ParallelWitnessStorage witness_storage = ParallelWitnessStorage::per_pass;
 };
 
 /**
@@ -75,6 +81,8 @@ public:
      * @note Each concurrent computation requires separate workspace.
      * @note Decreasing-target queries retain command hints in this
      *       workspace, which must be fresh for each safety fixed point.
+     * @note Compact parallel witness buffers keep their capacity until the
+     *       workspace is destroyed.
      * @note Moved-from workspaces may only be destroyed.
      */
     class Workspace {
@@ -91,6 +99,23 @@ public:
             return last_worker_count_;
         }
 
+        /**
+         * @brief Returns the retained command-buffer capacity in bytes.
+         *
+         * Counts the compact parallel witness payload. Pruning hints and
+         * per-pass temporary buffers have separate lifetimes.
+         */
+        [[nodiscard]]
+        std::size_t retained_witness_bytes() const noexcept {
+            std::size_t bytes = 0;
+            for (const auto& buffer : witness_buffers_) {
+                bytes += buffer.visit_entries([](const auto& entries) {
+                    return entries.capacity() * sizeof(entries.front());
+                });
+            }
+            return bytes;
+        }
+
     private:
         friend class ExplicitPredecessor;
 
@@ -102,6 +127,7 @@ public:
         typename Transitions::Workspace transition_workspace_;
         std::vector<typename Transitions::Workspace> additional_workspaces_;
         std::optional<detail::DenseCommandTable> command_hints_;
+        std::vector<detail::DenseCommandTable> witness_buffers_;
         std::size_t last_worker_count_ = 0;
     };
 
@@ -152,6 +178,8 @@ public:
      * A limit of one uses the direct serial scan. The OpenMP runtime can use
      * fewer workers, and a caller already in an OpenMP region uses one.
      * Requesting OpenMP requires a library built with OPENMP=1.
+     * The witness-storage option applies to ordered replay after a parallel
+     * scan, including scans by the C++ thread backend.
      *
      * @pre Dependencies support concurrent queries for limits above one.
      */
