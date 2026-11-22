@@ -13,6 +13,8 @@
 #include <symbolic/sets/packed_state_set.hpp>
 #include <symbolic/synthesis/command_witness.hpp>
 #include <symbolic/synthesis/predecessor.hpp>
+#include <symbolic/synthesis/reachability_set_updates.hpp>
+#include <symbolic/synthesis/worklist_options.hpp>
 #include <symbolic/transitions/successor_provider.hpp>
 
 namespace symbolic {
@@ -150,6 +152,28 @@ Result<typename Builder::Policy> synthesize_reachability_controller(
     Builder builder);
 
 /**
+ * @brief Selects generic or fused packed updates for on-demand reachability.
+ *
+ * The fused strategy keeps a remaining candidate set and consumes each
+ * new layer in a single word pass. It requires PackedStateSet.
+ */
+template<class Provider, class Builder>
+    requires PredecessorProvider<Provider>
+          && CommandWitnessProvider<Provider>
+          && PolicyBuilder<Builder>
+          && std::move_constructible<Builder>
+          && std::same_as<
+                 typename Provider::Set,
+                 typename Builder::Set>
+[[nodiscard]]
+Result<typename Builder::Policy> synthesize_reachability_controller(
+    const Provider& provider,
+    const typename Provider::Set& target,
+    const typename Provider::Set& admissible,
+    Builder builder,
+    ReachabilitySetUpdates updates);
+
+/**
  * @brief Synthesizes reachability using a reverse transition index.
  * @param max_worklist_bytes Peak allocation bytes for the index, its build
  *        buffers, and the worklist. Set, provider, and policy allocations
@@ -174,6 +198,23 @@ Result<typename Builder::Policy> synthesize_reachability_controller_worklist(
     const PackedStateSet& admissible,
     Builder builder,
     std::size_t max_worklist_bytes);
+
+/**
+ * @brief Selects the reverse-index layout and fallback behavior.
+ *
+ * A positive budget with allow_fallback disabled returns
+ * ErrorCode::resource_exhausted if the worklist does not fit.
+ */
+template<SuccessorProvider Transitions, PolicyBuilder Builder>
+    requires std::same_as<typename Builder::Set, PackedStateSet>
+          && std::move_constructible<Builder>
+[[nodiscard]]
+Result<typename Builder::Policy> synthesize_reachability_controller_worklist(
+    const Transitions& transitions,
+    const PackedStateSet& target,
+    const PackedStateSet& admissible,
+    Builder builder,
+    WorklistOptions options);
 
 } // namespace symbolic
 

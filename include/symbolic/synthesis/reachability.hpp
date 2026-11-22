@@ -5,12 +5,15 @@
 
 #pragma once
 
+#include <concepts>
 #include <utility>
 
 #include <symbolic/core/error.hpp>
 #include <symbolic/core/ids.hpp>
 #include <symbolic/core/result.hpp>
+#include <symbolic/sets/detail/packed_state_set_word_writer.hpp>
 #include <symbolic/synthesis/predecessor.hpp>
+#include <symbolic/synthesis/reachability_set_updates.hpp>
 
 namespace symbolic {
 
@@ -21,6 +24,7 @@ namespace symbolic {
  * @param predecessor Provider defining the fixed symbolic relation.
  * @param target Symbolic target specification T.
  * @param admissible States D permitted before and at target arrival.
+ * @param updates Fused word updates are available with PackedStateSet.
  * @return The completed winning domain, or an Error.
  *
  * Computes:
@@ -75,9 +79,22 @@ template<PredecessorProvider Provider>
 Result<typename Provider::Set> compute_reachability_domain(
     const Provider& predecessor,
     const typename Provider::Set& target,
-    const typename Provider::Set& admissible)
+    const typename Provider::Set& admissible,
+    ReachabilitySetUpdates updates)
 {
     using Set = typename Provider::Set;
+    constexpr auto operation = "compute_reachability_domain";
+    if (updates != ReachabilitySetUpdates::separate && updates != ReachabilitySetUpdates::fused) {
+        return Result<Set>::failure({
+            ErrorCode::invalid_argument, operation, "Unknown reachability set updates."
+        });
+    }
+    const bool fused = updates == ReachabilitySetUpdates::fused;
+    if (fused && !std::same_as<Set, PackedStateSet>) {
+        return Result<Set>::failure({
+            ErrorCode::unsupported_configuration, operation, "Fused updates require PackedStateSet."
+        });
+    }
 
     if (!predecessor.compatible_with(target)
         || !predecessor.compatible_with(admissible)
@@ -158,6 +175,16 @@ Result<typename Provider::Set> compute_reachability_domain(
                 std::move(computed).error());
         }
 
+        if constexpr (std::same_as<Set, PackedStateSet>) {
+            if (fused) {
+                // Merge into the current domain and check convergence at once.
+                if (!detail::PackedStateSetWordWriter::unite_and_check_growth(*current, *next)) {
+                    return Result<Set>::success(std::move(*current));
+                }
+                continue;
+            }
+        }
+
         // Form R_(k+1), preserving previously winning states.
         auto united = next->assign_union(*next, *current);
         if (!united) {
@@ -177,6 +204,17 @@ Result<typename Provider::Set> compute_reachability_domain(
 
         std::swap(current, next);
     }
+}
+
+template<PredecessorProvider Provider>
+[[nodiscard]]
+Result<typename Provider::Set> compute_reachability_domain(
+    const Provider& predecessor,
+    const typename Provider::Set& target,
+    const typename Provider::Set& admissible)
+{
+    return compute_reachability_domain(
+        predecessor, target, admissible, ReachabilitySetUpdates::separate);
 }
 
 } // namespace symbolic

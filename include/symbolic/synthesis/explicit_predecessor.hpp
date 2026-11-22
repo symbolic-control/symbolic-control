@@ -9,9 +9,11 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <span>
 #include <vector>
 
+#include <symbolic/controllers/detail/dense_command_table.hpp>
 #include <symbolic/core/ids.hpp>
 #include <symbolic/core/result.hpp>
 #include <symbolic/sets/packed_state_set.hpp>
@@ -47,7 +49,7 @@ namespace symbolic {
  *       and state count establish set compatibility.
  * @note The reference universe must describe the transition provider's
  *       actual state encoding, including product encoding where used.
- * @note Does not cache target-dependent answers.
+ * @note Ordinary queries do not use decreasing-target command hints.
  */
 template<SuccessorProvider Transitions>
 class ExplicitPredecessor {
@@ -61,7 +63,8 @@ public:
      * unchanged transition-provider instance.
      *
      * @note Each concurrent computation requires separate workspace.
-     * @note No target or candidate membership is retained here.
+     * @note Decreasing-target queries retain command hints in this
+     *       workspace, which must be fresh for each safety fixed point.
      * @note Moved-from workspaces may only be destroyed.
      */
     class Workspace {
@@ -82,6 +85,7 @@ public:
         const Transitions* transitions_;
         typename Transitions::Workspace transition_workspace_;
         std::vector<typename Transitions::Workspace> additional_workspaces_;
+        std::optional<detail::DenseCommandTable> command_hints_;
     };
 
     /**
@@ -289,16 +293,49 @@ public:
         Workspace& workspace,
         OnWitness&& on_witness) const;
 
+    /**
+     * @brief Computes target intersection Pre(target) with command pruning.
+     *
+     * Retests the previous witness first. Commands below that witness
+     * already failed for a superset of the current target.
+     *
+     * @pre Start each sequence with a fresh workspace. Each further target
+     *      must be a subset of the preceding target in this sequence.
+     * @pre The transition relation and command order are fixed.
+     * @note After failure, restart with a fresh workspace.
+     */
+    template<class OnWitness>
+        requires requires(OnWitness& callback,
+                          const StateId& state,
+                          const CommandId& command) {
+            { callback(state, command) } -> std::same_as<Result<void>>;
+        }
+    [[nodiscard]]
+    Result<void> compute_decreasing_with_witnesses(
+        const Set& target,
+        Set& output,
+        Workspace& workspace,
+        OnWitness&& on_witness) const;
+
 private:
+    template<bool PruneCommands, class OnWitness>
+    Result<void> compute_with_witnesses_impl(
+        const Set& target,
+        const Set& candidates,
+        Set& output,
+        Workspace& workspace,
+        OnWitness& on_witness) const;
+
     [[nodiscard]]
     Result<CommandWitness> find_validated(
         StateId state,
         std::span<const Set::Word> target_words,
         std::uint64_t state_count,
         std::uint64_t command_count,
-        typename Transitions::Workspace& workspace) const;
+        typename Transitions::Workspace& workspace,
+        std::uint64_t first_command = 1) const;
 
-    template<bool BatchOutput, class OnWitness>
+    template<bool BatchOutput, bool PruneCommands, class OnWitness>
     Result<void> scan_words(
         std::span<const Set::Word> target_words,
         std::span<const Set::Word> candidate_words,
@@ -306,9 +343,10 @@ private:
         std::size_t begin,
         std::size_t end,
         typename Transitions::Workspace& workspace,
+        detail::DenseCommandTable* command_hints,
         OnWitness& on_witness) const;
 
-    template<class OnWitness>
+    template<bool PruneCommands, class OnWitness>
     Result<void> compute_parallel(
         const Set& target,
         const Set& candidates,

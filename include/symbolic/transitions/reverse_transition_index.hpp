@@ -5,6 +5,8 @@
 
 #pragma once
 
+#include <algorithm>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -13,6 +15,7 @@
 #include <span>
 #include <vector>
 
+#include <symbolic/core/ids.hpp>
 #include <symbolic/core/result.hpp>
 #include <symbolic/sets/packed_state_set.hpp>
 #include <symbolic/transitions/successor_provider.hpp>
@@ -50,6 +53,83 @@ private:
     std::size_t available_;
 };
 
+// The caller has checked the universe and the identifier range.
+inline bool contains_packed_state(
+    std::span<const PackedStateSet::Word> words, std::uint64_t state) noexcept
+{
+    constexpr auto bits = std::numeric_limits<PackedStateSet::Word>::digits;
+    const auto index = static_cast<std::size_t>(state / bits);
+    return (words[index] & (PackedStateSet::Word{1} << (state % bits))) != 0;
+}
+
+// Index rows are one-based in both layouts. Compact rows map back to
+// the original StateIds when querying transitions and emitting policies.
+class WorklistStateMap {
+public:
+    WorklistStateMap(const PackedStateSet& admissible, bool compact, WorklistMemory& memory)
+        : admissible_(admissible.words()),
+          row_count_(admissible.ordinary_state_count()),
+          compact_(compact),
+          ids_(&memory)
+    {
+        if (!compact_) {
+            return;
+        }
+
+        row_count_ = 0;
+        for (const auto word : admissible_) {
+            row_count_ += std::popcount(word);
+        }
+        if (row_count_ > ids_.max_size()) {
+            throw WorklistDoesNotFit{};
+        }
+        ids_.reserve(static_cast<std::size_t>(row_count_));
+        constexpr auto bits = std::numeric_limits<PackedStateSet::Word>::digits;
+        for (std::size_t word_index = 0; word_index < admissible_.size(); ++word_index) {
+            const auto base = static_cast<std::uint64_t>(word_index) * bits;
+            auto word = admissible_[word_index];
+            while (word != 0) {
+                ids_.push_back(StateId{
+                    base + static_cast<std::uint64_t>(std::countr_zero(word))
+                });
+                word &= word - 1;
+            }
+        }
+    }
+
+    [[nodiscard]]
+    std::uint64_t size() const noexcept { return row_count_; }
+
+    [[nodiscard]]
+    StateId state_at(std::size_t row) const noexcept {
+        return compact_ ? ids_[row - 1] : StateId{row};
+    }
+
+    [[nodiscard]]
+    bool row_is_admissible(std::size_t row) const noexcept {
+        return compact_ || contains_packed_state(admissible_, row);
+    }
+
+    // Returns zero when a valid symbolic state is outside admissible.
+    [[nodiscard]]
+    std::size_t row_of(StateId state) const noexcept {
+        if (!contains_packed_state(admissible_, state.value)) {
+            return 0;
+        }
+        if (!compact_) {
+            return static_cast<std::size_t>(state.value);
+        }
+        const auto entry = std::ranges::lower_bound(ids_, state.value, {}, &StateId::value);
+        return static_cast<std::size_t>(entry - ids_.begin()) + 1;
+    }
+
+private:
+    std::span<const PackedStateSet::Word> admissible_;
+    std::uint64_t row_count_;
+    bool compact_;
+    std::pmr::vector<StateId> ids_;
+};
+
 struct ReverseTransitionIndex {
     using Id = std::uint32_t;
 
@@ -64,18 +144,10 @@ struct ReverseTransitionIndex {
 
     std::pmr::vector<std::size_t> offsets;
     std::pmr::vector<Id> pairs;
-    // Pair ID is (state - 1) * command_count + (command - 1).
+    // Pair ID is (row - 1) * command_count + (command - 1).
     // Zero also denotes an empty or rejected pair, which has no indexed edges.
     std::pmr::vector<Id> remaining;
 };
-
-// The caller has checked the universe and the identifier range.
-inline bool contains_packed_state(
-    std::span<const PackedStateSet::Word> words, std::size_t state) noexcept
-{
-    constexpr auto bits = std::numeric_limits<PackedStateSet::Word>::digits;
-    return (words[state / bits] & (PackedStateSet::Word{1} << (state % bits))) != 0;
-}
 
 // Preconditions: matching universes, positive command count, and no state zero
 // in admissible. An empty terminal view includes every admissible source.
@@ -84,7 +156,7 @@ template<SuccessorProvider Transitions>
 [[nodiscard]]
 Result<ReverseTransitionIndex> make_reverse_transition_index(
     const Transitions& transitions,
-    const PackedStateSet& admissible,
+    const WorklistStateMap& state_map,
     std::span<const PackedStateSet::Word> terminal,
     WorklistMemory& memory);
 

@@ -13,19 +13,24 @@
 #include <symbolic/synthesis/safety_controller.hpp>
 #include <symbolic/transitions/reverse_transition_index.hpp>
 
-namespace symbolic {
+namespace symbolic::detail {
 
-template<SuccessorProvider Transitions, PolicyBuilder Builder>
-    requires std::same_as<typename Builder::Set, PackedStateSet>
-          && std::move_constructible<Builder>
-Result<typename Builder::Policy> synthesize_safety_controller_worklist(
+template<class Transitions, class Builder>
+Result<typename Builder::Policy> synthesize_safety_controller_worklist_impl(
     const Transitions& transitions,
     const PackedStateSet& safe,
-    Builder builder,
-    std::size_t max_worklist_bytes)
+    Builder& builder,
+    WorklistOptions options)
 {
     using Return = Result<typename Builder::Policy>;
-    using Id = detail::ReverseTransitionIndex::Id;
+    using Id = ReverseTransitionIndex::Id;
+    constexpr auto operation = "synthesize_safety_controller_worklist";
+    if (options.indexing != WorklistIndexing::full &&
+        options.indexing != WorklistIndexing::admissible_only) {
+        return Return::failure({
+            ErrorCode::invalid_argument, operation, "Unknown worklist indexing."
+        });
+    }
 
     auto predecessor_result = ExplicitPredecessor<Transitions>::create(
         std::cref(transitions), std::cref(safe));
@@ -33,7 +38,7 @@ Result<typename Builder::Policy> synthesize_safety_controller_worklist(
         return Return::failure(std::move(predecessor_result).error());
     }
     const auto& predecessor = predecessor_result.value();
-    if (max_worklist_bytes == 0) {
+    if (options.max_bytes == 0) {
         return synthesize_safety_controller(predecessor, safe, std::move(builder));
     }
     auto validated = detail::validate_safety_synthesis(predecessor, safe, builder);
@@ -50,9 +55,11 @@ Result<typename Builder::Policy> synthesize_safety_controller_worklist(
     }
 
     try {
-        detail::WorklistMemory memory(max_worklist_bytes);
+        WorklistMemory memory(options.max_bytes);
+        const WorklistStateMap state_map(
+            safe, options.indexing == WorklistIndexing::admissible_only, memory);
         auto index_result = detail::make_reverse_transition_index(
-            transitions, safe, {}, memory);
+            transitions, state_map, {}, memory);
         if (!index_result) {
             return Return::failure(std::move(index_result).error());
         }
@@ -63,9 +70,8 @@ Result<typename Builder::Policy> synthesize_safety_controller_worklist(
         std::pmr::vector<Id> viable_commands(state_count, 0, &memory);
         {
             std::pmr::vector<Id> removed(&memory);
-            const auto safe_words = safe.words();
             for (std::size_t state = 1; state <= state_count; ++state) {
-                if (!detail::contains_packed_state(safe_words, state)) {
+                if (!state_map.row_is_admissible(state)) {
                     continue;
                 }
 
@@ -116,7 +122,7 @@ Result<typename Builder::Policy> synthesize_safety_controller_worklist(
                     "A surviving state has no live command."
                 });
             }
-            const StateId state{source + 1};
+            const StateId state = state_map.state_at(source + 1);
             const CommandId command{static_cast<std::uint64_t>(chosen - row.begin()) + 1};
             auto included = domain.set(state);
             if (!included) {
@@ -132,7 +138,13 @@ Result<typename Builder::Policy> synthesize_safety_controller_worklist(
             }
         }
         return std::move(builder).finish(domain);
-    } catch (const detail::WorklistDoesNotFit&) {
+    } catch (const WorklistDoesNotFit&) {
+        if (!options.allow_fallback) {
+            return Return::failure({
+                ErrorCode::resource_exhausted, operation,
+                "The reverse index or worklist exceeds its budget or ID capacity."
+            });
+        }
         return synthesize_safety_controller(predecessor, safe, std::move(builder));
     } catch (const std::bad_alloc&) {
         return Return::failure(Error{
@@ -141,6 +153,36 @@ Result<typename Builder::Policy> synthesize_safety_controller_worklist(
             "Cannot allocate storage for indexed safety synthesis."
         });
     }
+}
+
+} // namespace symbolic::detail
+
+namespace symbolic {
+
+template<SuccessorProvider Transitions, PolicyBuilder Builder>
+    requires std::same_as<typename Builder::Set, PackedStateSet>
+          && std::move_constructible<Builder>
+Result<typename Builder::Policy> synthesize_safety_controller_worklist(
+    const Transitions& transitions,
+    const PackedStateSet& safe,
+    Builder builder,
+    std::size_t max_worklist_bytes)
+{
+    return detail::synthesize_safety_controller_worklist_impl(
+        transitions, safe, builder, WorklistOptions{max_worklist_bytes});
+}
+
+template<SuccessorProvider Transitions, PolicyBuilder Builder>
+    requires std::same_as<typename Builder::Set, PackedStateSet>
+          && std::move_constructible<Builder>
+Result<typename Builder::Policy> synthesize_safety_controller_worklist(
+    const Transitions& transitions,
+    const PackedStateSet& safe,
+    Builder builder,
+    WorklistOptions options)
+{
+    return detail::synthesize_safety_controller_worklist_impl(
+        transitions, safe, builder, options);
 }
 
 } // namespace symbolic

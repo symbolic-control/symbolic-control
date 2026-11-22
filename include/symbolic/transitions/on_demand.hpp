@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <utility>
 #include <vector>
 
@@ -22,6 +23,13 @@
 #include <symbolic/reachability/enclosure.hpp>
 
 namespace symbolic {
+
+/** @brief Slot capacity and query counts for one transition workspace. */
+struct TransitionCacheStatistics {
+    std::size_t slots;
+    std::uint64_t hits;
+    std::uint64_t misses;
+};
 
 /**
  * @brief Computes transitions without storing the full relation.
@@ -42,7 +50,8 @@ namespace symbolic {
  *       These dependencies must outlive this object and its
  *       workspaces and must not be moved or reconfigured while used.
  * @note Owns a copy of the disturbance-box bounds.
- * @note Does not cache transitions or depend on a state-set format.
+ * @note Can cache certified physical successors in each workspace.
+ *       Results do not depend on the synthesis target or automaton state.
  * @note A fixed configuration must define a stable transition
  *       relation throughout synthesis. Scheduling and workspace
  *       reuse must not change the returned successor set.
@@ -70,6 +79,12 @@ public:
 
         Workspace(Workspace&&) = default;
         Workspace& operator=(Workspace&&) = delete;
+
+        /** @brief Counts successful lookups and misses since workspace creation. */
+        [[nodiscard]]
+        TransitionCacheStatistics cache_statistics() const noexcept {
+            return {cache_entries_.size(), cache_hits_, cache_misses_};
+        }
 
     private:
         friend class OnDemandTransitions;
@@ -103,6 +118,18 @@ public:
         std::vector<Real> reachable_upper_;
 
         std::vector<AxisSuccessors> successor_axes_;
+
+        struct CacheEntry {
+            StateId state{0};
+            CommandId command{0};
+            bool includes_outside = false;
+        };
+        std::shared_ptr<const std::size_t> cache_configuration_;
+        std::vector<CacheEntry> cache_entries_;
+        std::vector<AxisSuccessors> cache_axes_;
+        std::pair<int, unsigned> cache_rounding_{};
+        std::uint64_t cache_hits_ = 0;
+        std::uint64_t cache_misses_ = 0;
     };
 
     /**
@@ -141,6 +168,23 @@ public:
         std::reference_wrapper<const EnclosureProvider> enclosure,
         BoxView disturbance_box);
 
+    /**
+     * @brief Creates transitions with an optional cache in each workspace.
+     * @param max_cache_bytes Limit on entry and axis payload per workspace.
+     *
+     * Zero disables caching. A budget smaller than a single entry creates
+     * zero slots. The cache is direct-mapped and stores only successful
+     * queries. It is scoped to this configuration and its copies. A workspace
+     * from another compatible configuration is usable without its cache.
+     */
+    [[nodiscard]]
+    static Result<OnDemandTransitions> create(
+        std::reference_wrapper<const UniformGrid> grid,
+        std::reference_wrapper<const CartesianCommandSet> commands,
+        std::reference_wrapper<const EnclosureProvider> enclosure,
+        BoxView disturbance_box,
+        std::size_t max_cache_bytes);
+
     OnDemandTransitions(const OnDemandTransitions&) = default;
     OnDemandTransitions(OnDemandTransitions&&) noexcept = default;
 
@@ -170,7 +214,7 @@ public:
      *
      * Allocates state-sized cell and reachable-box buffers,
      * a command-sized vector, per-axis successor storage,
-     * and the enclosure provider's workspace.
+     * the enclosure provider's workspace, and any configured cache.
      *
      * Dependency errors are propagated. Allocation failures are
      * reported as ErrorCode::resource_exhausted where possible.
@@ -228,7 +272,8 @@ private:
         const CartesianCommandSet& commands,
         const EnclosureProvider& enclosure,
         std::vector<Real> disturbance_lower,
-        std::vector<Real> disturbance_upper);
+        std::vector<Real> disturbance_upper,
+        std::shared_ptr<const std::size_t> cache_configuration);
 
     const UniformGrid* grid_;
     const CartesianCommandSet* commands_;
@@ -236,6 +281,9 @@ private:
 
     std::vector<Real> disturbance_lower_;
     std::vector<Real> disturbance_upper_;
+    // A shared identity distinguishes disturbance/configuration instances
+    // even when they borrow identical dependencies.
+    std::shared_ptr<const std::size_t> cache_configuration_;
 };
 
 } // namespace symbolic

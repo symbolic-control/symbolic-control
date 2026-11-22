@@ -10,9 +10,12 @@
 
 #include <symbolic/transitions/on_demand.hpp>
 
+#include <algorithm>
 #include <cstddef>
 #include <functional>
+#include <limits>
 #include <new>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -72,12 +75,14 @@ OnDemandTransitions<EnclosureProvider>::OnDemandTransitions(
     const CartesianCommandSet& commands,
     const EnclosureProvider& enclosure,
     std::vector<Real> disturbance_lower,
-    std::vector<Real> disturbance_upper)
+    std::vector<Real> disturbance_upper,
+    std::shared_ptr<const std::size_t> cache_configuration)
     : grid_(&grid),
       commands_(&commands),
       enclosure_(&enclosure),
       disturbance_lower_(std::move(disturbance_lower)),
-      disturbance_upper_(std::move(disturbance_upper)) {}
+      disturbance_upper_(std::move(disturbance_upper)),
+      cache_configuration_(std::move(cache_configuration)) {}
 
 template<BoxEnclosureProvider EnclosureProvider>
     requires std::move_constructible<
@@ -88,6 +93,20 @@ OnDemandTransitions<EnclosureProvider>::create(
     std::reference_wrapper<const CartesianCommandSet> commands,
     std::reference_wrapper<const EnclosureProvider> enclosure,
     BoxView disturbance_box)
+{
+    return create(grid, commands, enclosure, disturbance_box, 0);
+}
+
+template<BoxEnclosureProvider EnclosureProvider>
+    requires std::move_constructible<
+        typename EnclosureProvider::Workspace>
+Result<OnDemandTransitions<EnclosureProvider>>
+OnDemandTransitions<EnclosureProvider>::create(
+    std::reference_wrapper<const UniformGrid> grid,
+    std::reference_wrapper<const CartesianCommandSet> commands,
+    std::reference_wrapper<const EnclosureProvider> enclosure,
+    BoxView disturbance_box,
+    std::size_t max_cache_bytes)
 {
     using Output = Result<OnDemandTransitions>;
 
@@ -140,13 +159,15 @@ OnDemandTransitions<EnclosureProvider>::create(
                 disturbance_box.lower.end()),
             std::vector<Real>(
                 disturbance_box.upper.begin(),
-                disturbance_box.upper.end())
+                disturbance_box.upper.end()),
+            max_cache_bytes == 0 ? nullptr
+                : std::make_shared<const std::size_t>(max_cache_bytes)
         });
     } catch (const std::bad_alloc&) {
         return Output::failure({
             ErrorCode::resource_exhausted,
             "OnDemandTransitions::create",
-            "Unable to allocate the disturbance bounds."
+            "Unable to allocate the transition configuration."
         });
     } catch (const std::length_error&) {
         return Output::failure({
@@ -188,6 +209,24 @@ OnDemandTransitions<EnclosureProvider>::make_workspace() const
         workspace.reachable_lower_.resize(state_size);
         workspace.reachable_upper_.resize(state_size);
         workspace.successor_axes_.resize(state_size);
+
+        using CacheEntry = typename Workspace::CacheEntry;
+        constexpr auto max_size = std::numeric_limits<std::size_t>::max();
+        if (cache_configuration_ &&
+            state_size <= (max_size - sizeof(CacheEntry)) / sizeof(AxisSuccessors)) {
+            const auto bytes_per_slot = sizeof(CacheEntry) + state_size * sizeof(AxisSuccessors);
+            auto slots = std::min({
+                *cache_configuration_ / bytes_per_slot,
+                workspace.cache_entries_.max_size(),
+                workspace.cache_axes_.max_size() / state_size
+            });
+            if (cell_count() <= slots / command_count()) {
+                slots = static_cast<std::size_t>(cell_count() * command_count());
+            }
+            workspace.cache_entries_.resize(slots);
+            workspace.cache_axes_.resize(slots * state_size);
+            workspace.cache_configuration_ = cache_configuration_;
+        }
 
         return Output::success(std::move(workspace));
     } catch (const std::bad_alloc&) {
@@ -262,6 +301,29 @@ Result<BoxSuccessorsView> OnDemandTransitions<EnclosureProvider>::successors(
     }
 
     const auto rounding = detail::rounding_configuration();
+    typename Workspace::CacheEntry* entry = nullptr;
+    std::span<AxisSuccessors> cached_axes;
+    if (!workspace.cache_entries_.empty() &&
+        workspace.cache_configuration_ == cache_configuration_ && rounding.first >= 0) {
+        if (workspace.cache_rounding_ != rounding) {
+            std::ranges::fill(workspace.cache_entries_, typename Workspace::CacheEntry{});
+            workspace.cache_rounding_ = rounding;
+        }
+
+        // Unsigned overflow is harmless for slot selection. Full IDs are
+        // checked on hits, including when several pairs use the same slot.
+        const auto key = (state.value - 1) * command_count() + command.value - 1;
+        const auto slot = static_cast<std::size_t>(key % workspace.cache_entries_.size());
+        entry = &workspace.cache_entries_[slot];
+        const auto dimensions = grid_->dimension();
+        cached_axes = std::span<AxisSuccessors>{workspace.cache_axes_}.subspan(
+            slot * dimensions, dimensions);
+        if (entry->state == state && entry->command == command) {
+            ++workspace.cache_hits_;
+            return Output::success(BoxSuccessorsView{*grid_, cached_axes, entry->includes_outside});
+        }
+        ++workspace.cache_misses_;
+    }
     if (workspace.cached_cell_ != state ||
         rounding.first < 0 || workspace.cached_cell_rounding_ != rounding) {
         // A failed write may have modified the buffer.
@@ -312,6 +374,11 @@ Result<BoxSuccessorsView> OnDemandTransitions<EnclosureProvider>::successors(
             std::move(mapped).error(), "successor mapping", state, command));
     }
 
+    if (entry != nullptr) {
+        const auto& view = mapped.value();
+        std::ranges::copy(view.axes, cached_axes.begin());
+        *entry = {state, command, view.includes_outside};
+    }
     return mapped;
 }
 

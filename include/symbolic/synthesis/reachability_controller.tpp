@@ -9,6 +9,7 @@
 #include <symbolic/core/error.hpp>
 #include <symbolic/core/ids.hpp>
 #include <symbolic/core/result.hpp>
+#include <symbolic/sets/detail/packed_state_set_word_writer.hpp>
 #include <symbolic/sets/detail/visit_ordinary_members.hpp>
 
 namespace symbolic {
@@ -103,24 +104,29 @@ Result<void> validate_reachability_synthesis(
     return Result<void>::success();
 }
 
-} // namespace detail
-
 template<class Provider, class Builder>
-    requires PredecessorProvider<Provider>
-          && CommandWitnessProvider<Provider>
-          && PolicyBuilder<Builder>
-          && std::move_constructible<Builder>
-          && std::same_as<
-                 typename Provider::Set,
-                 typename Builder::Set>
 [[nodiscard]]
-Result<typename Builder::Policy> synthesize_reachability_controller(
+Result<typename Builder::Policy> synthesize_reachability_controller_impl(
     const Provider& provider,
     const typename Provider::Set& target,
     const typename Provider::Set& admissible,
-    Builder builder)
+    Builder& builder,
+    ReachabilitySetUpdates updates)
 {
     using Policy = typename Builder::Policy;
+    using Set = typename Provider::Set;
+    constexpr auto operation = "synthesize_reachability_controller";
+    if (updates != ReachabilitySetUpdates::separate && updates != ReachabilitySetUpdates::fused) {
+        return Result<Policy>::failure({
+            ErrorCode::invalid_argument, operation, "Unknown reachability set updates."
+        });
+    }
+    const bool fused = updates == ReachabilitySetUpdates::fused;
+    if (fused && !std::same_as<Set, PackedStateSet>) {
+        return Result<Policy>::failure({
+            ErrorCode::unsupported_configuration, operation, "Fused updates require PackedStateSet."
+        });
+    }
 
     const auto propagate = [](Error error, std::string context) {
         error.message +=
@@ -244,22 +250,24 @@ Result<typename Builder::Policy> synthesize_reachability_controller(
         } -> std::same_as<Result<void>>;
     };
 
-    for (;;) {
-        auto difference = candidates.assign_difference(admissible, current);
-        if (!difference) {
-            return propagate(
-                std::move(difference).error(),
-                "selecting states that still need a decision");
-        }
+    for (bool refresh_candidates = true; ; refresh_candidates = !fused) {
+        if (refresh_candidates) {
+            auto difference = candidates.assign_difference(admissible, current);
+            if (!difference) {
+                return propagate(
+                    std::move(difference).error(),
+                    "selecting states that still need a decision");
+            }
 
-        auto candidates_empty = candidates.is_empty();
-        if (!candidates_empty) {
-            return propagate(
-                std::move(candidates_empty).error(),
-                "checking the remaining candidates");
-        }
-        if (candidates_empty.value()) {
-            return std::move(builder).finish(current);
+            auto candidates_empty = candidates.is_empty();
+            if (!candidates_empty) {
+                return propagate(
+                    std::move(candidates_empty).error(),
+                    "checking the remaining candidates");
+            }
+            if (candidates_empty.value()) {
+                return std::move(builder).finish(current);
+            }
         }
 
         // The successor target remains fixed while recording the layer.
@@ -278,16 +286,14 @@ Result<typename Builder::Policy> synthesize_reachability_controller(
                 "computing a predecessor layer");
         }
 
-        auto layer_empty = layer.is_empty();
-
-        if (!layer_empty) {
-            return propagate(
-                std::move(layer_empty).error(),
-                "checking the new layer");
-        }
-
-        if (layer_empty.value()) {
-            return std::move(builder).finish(current);
+        if (!fused) {
+            auto layer_empty = layer.is_empty();
+            if (!layer_empty) {
+                return propagate(std::move(layer_empty).error(), "checking the new layer");
+            }
+            if (layer_empty.value()) {
+                return std::move(builder).finish(current);
+            }
         }
 
         if constexpr (!emits_witnesses) {
@@ -320,6 +326,17 @@ Result<typename Builder::Policy> synthesize_reachability_controller(
         }
 
         // Expand only after recording all commands against the old domain.
+        if constexpr (std::same_as<Set, PackedStateSet>) {
+            if (fused) {
+                const auto progress = PackedStateSetWordWriter::consume_layer(
+                    current, candidates, layer);
+                if (!progress.added || !progress.remaining) {
+                    return std::move(builder).finish(current);
+                }
+                continue;
+            }
+        }
+
         auto united = current.assign_union(current, layer);
 
         if (!united) {
@@ -328,6 +345,45 @@ Result<typename Builder::Policy> synthesize_reachability_controller(
                 "expanding the winning domain");
         }
     }
+}
+
+} // namespace detail
+
+template<class Provider, class Builder>
+    requires PredecessorProvider<Provider>
+          && CommandWitnessProvider<Provider>
+          && PolicyBuilder<Builder>
+          && std::move_constructible<Builder>
+          && std::same_as<
+                 typename Provider::Set,
+                 typename Builder::Set>
+Result<typename Builder::Policy> synthesize_reachability_controller(
+    const Provider& provider,
+    const typename Provider::Set& target,
+    const typename Provider::Set& admissible,
+    Builder builder)
+{
+    return detail::synthesize_reachability_controller_impl(
+        provider, target, admissible, builder, ReachabilitySetUpdates::separate);
+}
+
+template<class Provider, class Builder>
+    requires PredecessorProvider<Provider>
+          && CommandWitnessProvider<Provider>
+          && PolicyBuilder<Builder>
+          && std::move_constructible<Builder>
+          && std::same_as<
+                 typename Provider::Set,
+                 typename Builder::Set>
+Result<typename Builder::Policy> synthesize_reachability_controller(
+    const Provider& provider,
+    const typename Provider::Set& target,
+    const typename Provider::Set& admissible,
+    Builder builder,
+    ReachabilitySetUpdates updates)
+{
+    return detail::synthesize_reachability_controller_impl(
+        provider, target, admissible, builder, updates);
 }
 
 } // namespace symbolic

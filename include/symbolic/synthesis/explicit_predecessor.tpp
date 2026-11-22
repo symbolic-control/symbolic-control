@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <exception>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <new>
 #include <optional>
@@ -212,7 +213,8 @@ Result<CommandWitness> ExplicitPredecessor<Transitions>::find_validated(
     std::span<const Set::Word> target_words,
     std::uint64_t state_count,
     std::uint64_t count,
-    typename Transitions::Workspace& workspace) const
+    typename Transitions::Workspace& workspace,
+    std::uint64_t first_command) const
 {
     const auto failure = [state](Error error, CommandId command) {
         error.message += " [ExplicitPredecessor::find: state "
@@ -226,7 +228,7 @@ Result<CommandWitness> ExplicitPredecessor<Transitions>::find_validated(
 
     // create() establishes a positive count.
     // Break before incrementing the final command to avoid overflow.
-    for (std::uint64_t id = 1; ; ++id) {
+    for (std::uint64_t id = first_command; ; ++id) {
         const CommandId command{id};
 
         auto started = transitions_->start(state, command, workspace);
@@ -331,6 +333,34 @@ Result<void> ExplicitPredecessor<Transitions>::compute_with_witnesses(
     Workspace& workspace,
     OnWitness&& on_witness) const
 {
+    return compute_with_witnesses_impl<false>(target, candidates, output, workspace, on_witness);
+}
+
+template<SuccessorProvider Transitions>
+template<class OnWitness>
+    requires requires(OnWitness& callback,
+                      const StateId& state,
+                      const CommandId& command) {
+        { callback(state, command) } -> std::same_as<Result<void>>;
+    }
+Result<void> ExplicitPredecessor<Transitions>::compute_decreasing_with_witnesses(
+    const Set& target,
+    Set& output,
+    Workspace& workspace,
+    OnWitness&& on_witness) const
+{
+    return compute_with_witnesses_impl<true>(target, target, output, workspace, on_witness);
+}
+
+template<SuccessorProvider Transitions>
+template<bool PruneCommands, class OnWitness>
+Result<void> ExplicitPredecessor<Transitions>::compute_with_witnesses_impl(
+    const Set& target,
+    const Set& candidates,
+    Set& output,
+    Workspace& workspace,
+    OnWitness& on_witness) const
+{
     if (!compatible_with(target)
         || !compatible_with(candidates)
         || !compatible_with(output)) {
@@ -358,6 +388,28 @@ Result<void> ExplicitPredecessor<Transitions>::compute_with_witnesses(
         });
     }
 
+    detail::DenseCommandTable* hints = nullptr;
+    if constexpr (PruneCommands) {
+        if (!workspace.command_hints_) {
+            constexpr auto operation = "ExplicitPredecessor::compute_decreasing_with_witnesses";
+            const auto failure = [](const char* message) {
+                return Result<void>::failure({ErrorCode::resource_exhausted, operation, message});
+            };
+            const auto states = ordinary_state_count();
+            const auto commands = command_count();
+            if (states >= detail::DenseCommandTable::max_entries(commands)) {
+                return failure("The command hint table exceeds container capacity.");
+            }
+            try {
+                workspace.command_hints_.emplace(detail::DenseCommandTable::zeroed(
+                    static_cast<std::size_t>(states) + 1, commands));
+            } catch (const std::bad_alloc&) {
+                return failure("Unable to allocate command hints.");
+            }
+        }
+        hints = &*workspace.command_hints_;
+    }
+
     constexpr bool batch_output =
         detail::witness_ignores_output<std::remove_cvref_t<OnWitness>>;
     if constexpr (batch_output) {
@@ -369,21 +421,21 @@ Result<void> ExplicitPredecessor<Transitions>::compute_with_witnesses(
             const auto first = std::ranges::find_if(words, nonzero);
             if (first != words.end() &&
                 std::find_if(first + 1, words.end(), nonzero) != words.end()) {
-                return compute_parallel(target, candidates, output, workspace,
-                                        workers, on_witness);
+                return compute_parallel<PruneCommands>(
+                    target, candidates, output, workspace, workers, on_witness);
             }
         }
     } else {
         output.clear();
     }
 
-    return scan_words<batch_output>(target.words(), candidates.words(), output,
-                                    0, candidates.words().size(),
-                                    workspace.transition_workspace_, on_witness);
+    return scan_words<batch_output, PruneCommands>(
+        target.words(), candidates.words(), output, 0, candidates.words().size(),
+        workspace.transition_workspace_, hints, on_witness);
 }
 
 template<SuccessorProvider Transitions>
-template<bool BatchOutput, class OnWitness>
+template<bool BatchOutput, bool PruneCommands, class OnWitness>
 Result<void> ExplicitPredecessor<Transitions>::scan_words(
     std::span<const Set::Word> target_words,
     std::span<const Set::Word> candidate_words,
@@ -391,6 +443,7 @@ Result<void> ExplicitPredecessor<Transitions>::scan_words(
     std::size_t begin,
     std::size_t end,
     typename Transitions::Workspace& workspace,
+    detail::DenseCommandTable* command_hints,
     OnWitness& on_witness) const
 {
     const auto state_count = ordinary_state_count();
@@ -408,14 +461,22 @@ Result<void> ExplicitPredecessor<Transitions>::scan_words(
                 static_cast<std::uint64_t>(word_index) * 64u + bit
             };
 
+            auto first_command = std::uint64_t{1};
+            if constexpr (PruneCommands) {
+                first_command = std::max(first_command, command_hints->get(
+                    static_cast<std::size_t>(state.value)).value);
+            }
             auto witness = find_validated(
-                state, target_words, state_count, count, workspace);
+                state, target_words, state_count, count, workspace, first_command);
 
             if (!witness) {
                 return detail::predecessor_candidate_error(std::move(witness).error(), state);
             }
 
             if (const auto& command = witness.value(); command) {
+                if constexpr (PruneCommands) {
+                    command_hints->set(static_cast<std::size_t>(state.value), *command);
+                }
                 accepted |= Set::Word{1} << bit;
                 if constexpr (!BatchOutput) {
                     detail::PackedStateSetWordWriter::write(output, word_index, accepted);
@@ -440,7 +501,7 @@ Result<void> ExplicitPredecessor<Transitions>::scan_words(
 }
 
 template<SuccessorProvider Transitions>
-template<class OnWitness>
+template<bool PruneCommands, class OnWitness>
 Result<void> ExplicitPredecessor<Transitions>::compute_parallel(
     const Set& target,
     const Set& candidates,
@@ -506,9 +567,14 @@ Result<void> ExplicitPredecessor<Transitions>::compute_parallel(
                 auto& local = index == 0
                     ? workspace.transition_workspace_
                     : workspace.additional_workspaces_[index - 1];
-                auto result = scan_words<true>(
+                // Each worker owns disjoint states in the hint table.
+                detail::DenseCommandTable* hints = nullptr;
+                if constexpr (PruneCommands) {
+                    hints = &*workspace.command_hints_;
+                }
+                auto result = scan_words<true, PruneCommands>(
                     target_words, candidate_words, output, chunk.begin,
-                    chunk.end, local, collect);
+                    chunk.end, local, hints, collect);
                 if (!result) {
                     chunk.error.emplace(std::move(result).error());
                 }

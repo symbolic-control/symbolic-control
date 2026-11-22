@@ -167,6 +167,28 @@ void check_packed_ranges_and_workers() {
     check(ranged.worker_queries.load() > 0 && ranged.range_queries.load() > 0,
           "Packed range queries did not run on workers");
 
+    // Compare increasing command hints across genuinely decreasing targets.
+    auto pruned_workspace = value(parallel.make_workspace());
+    for (const std::uint64_t hole : {0, 64, 8}) {
+        value(target.set(StateId{hole}, false));
+        using Witness = std::pair<StateId, CommandId>;
+        std::vector<Witness> expected, reported;
+        value(serial.compute_with_witnesses(
+            target, target, serial_output, serial_workspace,
+            [&](StateId state, CommandId command) {
+                expected.emplace_back(state, command);
+                return Result<void>::success();
+            }));
+        value(parallel.compute_decreasing_with_witnesses(
+            target, parallel_output, pruned_workspace,
+            detail::WitnessWithoutOutputAccess{[&](StateId state, CommandId command) {
+                reported.emplace_back(state, command);
+                return Result<void>::success();
+            }}));
+        check(value(serial_output.equals(parallel_output)) && expected == reported,
+              "Parallel safety pruning changed membership or witness order");
+    }
+
     const RangeCursor invalid_range{{FE_UPWARD}, true};
     const auto invalid = value(Parallel::create(std::cref(invalid_range), std::cref(target)));
     auto invalid_workspace = value(invalid.make_workspace());

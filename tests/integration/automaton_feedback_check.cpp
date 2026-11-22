@@ -321,7 +321,8 @@ struct ConstantCommandModel {
     }
 };
 
-void check_certified_physical_provider(const Labels& labels, const DenseDfa& task)
+void check_certified_physical_provider(const Labels& labels, const DenseDfa& task,
+                                       std::size_t cache_bytes)
 {
     const auto grid = value(UniformGrid::create(std::array{GridAxis{0, 5, 5}}));
     constexpr std::array<Real, 1> command_values{2.0};
@@ -330,9 +331,10 @@ void check_certified_physical_provider(const Labels& labels, const DenseDfa& tas
     const MonotoneEnclosure enclosure(model, AssumeComponentwiseMonotone{});
     using Enclosure = MonotoneEnclosure<ConstantCommandModel>;
     const auto transitions = value(OnDemandTransitions<Enclosure>::create(
-        std::cref(grid), std::cref(commands), std::cref(enclosure), {}));
+        std::cref(grid), std::cref(commands), std::cref(enclosure), {}, cache_bytes));
     const BoxSuccessorCursor physical(transitions);
     auto original = value(physical.make_workspace());
+    value(physical.start(StateId{1}, CommandId{1}, original));
     value(physical.start(StateId{1}, CommandId{1}, original));
     auto moved = std::move(original);
     const auto range = value(physical.next_range(moved));
@@ -347,10 +349,12 @@ void check_certified_physical_provider(const Labels& labels, const DenseDfa& tas
 
     // The exact image x+ = 2 touches cells 2 and 3. Their labels consume
     // the same source memory and lead to different automaton states.
-    value(product.start(StateId{6}, CommandId{1}, cursor));
-    check(value(product.next(cursor)) == StateId{7} &&
-          value(product.next(cursor)) == StateId{13} && !value(product.next(cursor)),
-          "The certified cursor dropped a closed-cell contact in the product");
+    for (int query = 0; query < 2; ++query) {
+        value(product.start(StateId{6}, CommandId{1}, cursor));
+        check(value(product.next(cursor)) == StateId{7} &&
+              value(product.next(cursor)) == StateId{13} && !value(product.next(cursor)),
+              "The certified cursor dropped a closed-cell contact in the product");
+    }
 }
 
 void check_synthesis_and_execution()
@@ -361,7 +365,8 @@ void check_synthesis_and_execution()
     const Labels labels{physical, std::nullopt};
     const auto task = make_task();
     check_cursor(graph, labels, task);
-    check_certified_physical_provider(labels, task);
+    check_certified_physical_provider(labels, task, 0);
+    check_certified_physical_provider(labels, task, 4096);
     check_label_failures(graph, physical, task);
 
     const auto provider = value(Product::create(graph, labels, task, physical));

@@ -23,3 +23,33 @@ pass, so measure both dense and sparse safety domains.
 Set the predecessor's worker count to one for a serial comparison. The reverse
 worklist is a separate experiment. A zero worklist budget forces the on-demand
 solver.
+
+### Algorithm and storage ablations
+
+| Optimization | Baseline | Enabled |
+| --- | --- | --- |
+| Compact physical successor cache | `OnDemandTransitions::create(..., disturbance, 0)` | Pass a positive byte budget as the last argument. |
+| Safety command pruning | `SafetySynthesisOptions{}` | Pass `SafetySynthesisOptions{.prune_failed_commands = true}` to `synthesize_safety_controller`. |
+| Admissible-only reverse index | `WorklistIndexing::full` | Pass `WorklistIndexing::admissible_only` in `WorklistOptions` to either worklist solver. |
+| Fused reachability set updates | `ReachabilitySetUpdates::separate` | Pass `ReachabilitySetUpdates::fused` to the on-demand reachability domain or controller solver. |
+
+The transition cache budget covers entry and axis payload per workspace, so
+total cache storage scales with the number of workers. Start each trial with
+fresh workspaces. The cache reuses certified axis ranges within one rounding
+configuration and provides hit, miss, and slot counts on direct
+`OnDemandTransitions` workspaces. Measure both repeated queries and sweeps that
+exceed the cache capacity.
+
+Hold witness storage fixed when measuring safety command pruning. Pruning keeps
+one width-selected command hint per state. Record the number of state-command
+queries as well as synthesis time.
+
+Use a positive worklist budget and set `allow_fallback = false` when comparing
+layouts. The budget includes the compact state-ID map. The compact layout
+saves rows and counters on sparse admissible sets and uses a binary search
+to map each admissible successor to its row. A cutoff in strict mode reports
+`resource_exhausted`.
+
+Compare fused updates with the same packed state sets and predecessor strategy
+in both runs. Record the number of reachability layers and check that both
+modes select the same progress commands.

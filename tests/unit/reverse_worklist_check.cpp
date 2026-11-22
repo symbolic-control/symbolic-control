@@ -1,5 +1,6 @@
 #include <symbolic/controllers/dense_policy_builder.hpp>
 #include <symbolic/synthesis/explicit_predecessor.hpp>
+#include <symbolic/synthesis/reachability.hpp>
 #include <symbolic/synthesis/reachability_controller.hpp>
 #include <symbolic/synthesis/safety_controller.hpp>
 
@@ -220,6 +221,11 @@ void reachability_checks() {
     const auto reference = value(synthesize_reachability_controller(
         predecessor, target, admissible, builder(admissible)));
     check_same_policy(reference, indexed);
+    const auto domain = value(compute_reachability_domain(predecessor, target, admissible));
+    const auto fused_domain = value(compute_reachability_domain(
+        predecessor, target, admissible, ReachabilitySetUpdates::fused));
+    check(value(fused_domain.equals(domain)) && value(domain.equals(reference.winning_domain())),
+          "Fused reachability domain differs from separate updates");
 
     bool fell_back_after_indexing_started = false;
     for (std::size_t bytes = 0; bytes <= 512; ++bytes) {
@@ -279,6 +285,8 @@ void reachability_witness_checks() {
     check(graph.starts[2] == std::array<std::size_t, 2>{2, 2},
           "Fallback did not exercise both witness passes");
     check_same_policy(witnessed, fallback);
+    check_same_policy(witnessed, value(synthesize_reachability_controller(
+        plain, target, admissible, builder(admissible), ReachabilitySetUpdates::fused)));
 }
 
 void empty_safety_checks() {
@@ -331,11 +339,25 @@ void safety_checks() {
 
     graph.starts = {};
     graph.workspace_calls = 0;
+    const auto pruned = value(synthesize_safety_controller(
+        predecessor, safe, builder(safe), SafetySynthesisOptions{.prune_failed_commands = true}));
+    check_same_policy(witnessed, pruned);
+    check(graph.starts[1][0] + 1 == expected_starts[1][0] &&
+              graph.starts[1][1] == expected_starts[1][1] && graph.workspace_calls == 1,
+          "Safety pruning failed to skip a permanently invalid command");
+
+    graph.starts = {};
+    graph.workspace_calls = 0;
     const WithoutWitnesses plain(predecessor);
     const auto unsupported = synthesize_safety_controller(
         plain, safe, builder(safe), SafetyWitnessStorage::reuse_builder);
     check(!unsupported && unsupported.error().code == ErrorCode::unsupported_configuration,
           "Builder reuse silently fell back for a provider without witnesses");
+    const auto unsupported_pruning = synthesize_safety_controller(
+        plain, safe, builder(safe), SafetySynthesisOptions{.prune_failed_commands = true});
+    check(!unsupported_pruning &&
+              unsupported_pruning.error().code == ErrorCode::unsupported_configuration,
+          "Safety command pruning silently fell back for an unsupported provider");
     const auto fallback = value(synthesize_safety_controller(plain, safe, builder(safe)));
     check(graph.workspace_calls == 2, "Fallback skipped final witness extraction");
     check_same_policy(witnessed, fallback);
@@ -363,6 +385,71 @@ void safety_checks() {
     check(fell_back_after_indexing_started, "Late safety fallback was not exercised");
 }
 
+struct SparseChain {
+    using Workspace = std::optional<StateId>;
+    static constexpr StateId low{64}, middle{4096}, high{200003};
+
+    std::uint64_t ordinary_state_count() const noexcept { return high.value; }
+    std::uint64_t command_count() const noexcept { return 2; }
+    Result<Workspace> make_workspace() const { return Result<Workspace>::success({}); }
+
+    Result<void> start(StateId state, CommandId command, Workspace& workspace) const {
+        if (command == CommandId{1}) {
+            if (state == high) {
+                workspace = middle;
+                return Result<void>::success();
+            }
+            if (state == middle || state == low) {
+                workspace = low;
+                return Result<void>::success();
+            }
+        }
+        workspace = outside_state;
+        return Result<void>::success();
+    }
+
+    Result<std::optional<StateId>> next(Workspace& workspace) const {
+        return Result<std::optional<StateId>>::success(std::exchange(workspace, std::nullopt));
+    }
+};
+
+void sparse_index_checks() {
+    const SparseChain graph;
+    auto admissible = value(PackedStateSet::create(graph.ordinary_state_count()));
+    auto target = value(admissible.make_empty());
+    for (const auto state : {SparseChain::low, SparseChain::middle, SparseChain::high}) {
+        value(admissible.set(state));
+    }
+    value(target.set(SparseChain::low));
+    value(target.set(StateId{SparseChain::high.value - 1}));
+
+    constexpr WorklistOptions full{4096, WorklistIndexing::full, false};
+    constexpr WorklistOptions compact{4096, WorklistIndexing::admissible_only, false};
+    const auto full_reach = synthesize_reachability_controller_worklist(
+        graph, target, admissible, builder(admissible), full);
+    const auto full_safety = synthesize_safety_controller_worklist(
+        graph, admissible, builder(admissible), full);
+    check(!full_reach && full_reach.error().code == ErrorCode::resource_exhausted &&
+              !full_safety && full_safety.error().code == ErrorCode::resource_exhausted,
+          "Strict worklist mode silently fell back when a full index exceeded the budget");
+
+    const auto predecessor = value(ExplicitPredecessor<SparseChain>::create(
+        std::cref(graph), std::cref(admissible)));
+    const auto reference = value(synthesize_reachability_controller(
+        predecessor, target, admissible, builder(admissible)));
+    check_same_policy(reference, value(synthesize_reachability_controller_worklist(
+        graph, target, admissible, builder(admissible), compact)));
+    check_same_policy(reference, value(synthesize_reachability_controller(
+        predecessor, target, admissible, builder(admissible), ReachabilitySetUpdates::fused)));
+
+    const auto safe = value(synthesize_safety_controller(
+        predecessor, admissible, builder(admissible)));
+    check_same_policy(safe, value(synthesize_safety_controller_worklist(
+        graph, admissible, builder(admissible), compact)));
+    check_same_policy(safe, value(synthesize_safety_controller_worklist(
+        graph, admissible, builder(admissible), WorklistOptions{1, WorklistIndexing::admissible_only})));
+}
+
 void exhaustive_checks() {
     const auto universe = value(PackedStateSet::create(2));
     for (std::uint64_t encoding = 0; encoding < 4096; ++encoding) {
@@ -377,7 +464,11 @@ void exhaustive_checks() {
             check_same_policy(safety, value(synthesize_safety_controller_worklist(
                 graph, admissible, builder(admissible), ample_budget)));
             check_same_policy(safety, value(synthesize_safety_controller(
-                predecessor, admissible, builder(admissible), SafetyWitnessStorage::reuse_builder)));
+                predecessor, admissible, builder(admissible),
+                SafetySynthesisOptions{SafetyWitnessStorage::reuse_builder, true})));
+            check_same_policy(safety, value(synthesize_safety_controller_worklist(
+                graph, admissible, builder(admissible),
+                WorklistOptions{ample_budget, WorklistIndexing::admissible_only, false})));
 
             for (std::uint64_t goals = 0; goals < 8; ++goals) {
                 const auto target = make_set(universe, goals);
@@ -385,6 +476,11 @@ void exhaustive_checks() {
                     predecessor, target, admissible, builder(admissible)));
                 check_same_policy(reachability, value(synthesize_reachability_controller_worklist(
                     graph, target, admissible, builder(admissible), ample_budget)));
+                check_same_policy(reachability, value(synthesize_reachability_controller_worklist(
+                    graph, target, admissible, builder(admissible),
+                    WorklistOptions{ample_budget, WorklistIndexing::admissible_only, false})));
+                check_same_policy(reachability, value(synthesize_reachability_controller(
+                    predecessor, target, admissible, builder(admissible), ReachabilitySetUpdates::fused)));
             }
         }
     }
@@ -399,6 +495,7 @@ int main() {
         reachability_witness_checks();
         empty_safety_checks();
         safety_checks();
+        sparse_index_checks();
         exhaustive_checks();
         std::cout << "Reverse worklist and safety witness checks passed"
                   << " (131,072 reachability cases and 16,384 safety cases)\n";

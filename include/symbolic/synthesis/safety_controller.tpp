@@ -102,13 +102,25 @@ Result<void> validate_safety_synthesis(
     return Result<void>::success();
 }
 
+template<class Provider, class OnWitness>
+inline constexpr bool supports_safety_pruning = requires(
+    const Provider& provider,
+    const typename Provider::Set& current,
+    typename Provider::Set& next,
+    typename Provider::Workspace& workspace,
+    const OnWitness& on_witness)
+{
+    { provider.compute_decreasing_with_witnesses(current, next, workspace, on_witness) }
+        -> std::same_as<Result<void>>;
+};
+
 template<class Provider, class Builder>
 [[nodiscard]]
 Result<typename Builder::Policy> synthesize_safety_controller_impl(
     const Provider& provider,
     const typename Provider::Set& safe,
     Builder& builder,
-    SafetyWitnessStorage storage)
+    SafetySynthesisOptions options)
 {
     using Policy = typename Builder::Policy;
     using Set = typename Provider::Set;
@@ -149,7 +161,25 @@ Result<typename Builder::Policy> synthesize_safety_controller_impl(
         return recorded;
     };
 
-    if (storage == SafetyWitnessStorage::reuse_builder) {
+    const auto unsupported_pruning = [] {
+        return Result<Policy>::failure({
+            ErrorCode::unsupported_configuration, "synthesize_safety_controller",
+            "Command pruning requires a predecessor that supports decreasing targets."
+        });
+    };
+    const auto compute_pass = [&]<class OnWitness>(
+        const Set& current, Set& next, Workspace& workspace, const OnWitness& on_witness)
+    {
+        if constexpr (supports_safety_pruning<Provider, OnWitness>) {
+            if (options.prune_failed_commands) {
+                return provider.compute_decreasing_with_witnesses(
+                    current, next, workspace, on_witness);
+            }
+        }
+        return provider.compute_with_witnesses(current, current, next, workspace, on_witness);
+    };
+
+    if (options.witness_storage == SafetyWitnessStorage::reuse_builder) {
         const auto write_witness = WitnessWithoutOutputAccess{record_witness};
         if constexpr (requires(const Set& current, Set& next, Workspace& workspace) {
             { builder.clear_decisions() } noexcept -> std::same_as<void>;
@@ -157,6 +187,10 @@ Result<typename Builder::Policy> synthesize_safety_controller_impl(
                 provider.compute_with_witnesses(current, current, next, workspace, write_witness)
             } -> std::same_as<Result<void>>;
         }) {
+            if (options.prune_failed_commands &&
+                !supports_safety_pruning<Provider, decltype(write_witness)>) {
+                return unsupported_pruning();
+            }
             bool first_pass = true;
             auto domain = compute_safety_fixed_point(
                 provider, safe,
@@ -164,8 +198,7 @@ Result<typename Builder::Policy> synthesize_safety_controller_impl(
                     if (!std::exchange(first_pass, false)) {
                         builder.clear_decisions();
                     }
-                    return provider.compute_with_witnesses(
-                        current, current, next, workspace, write_witness);
+                    return compute_pass(current, next, workspace, write_witness);
                 });
             if (!domain) {
                 return propagate(std::move(domain).error(), "computing the safety winning domain");
@@ -179,7 +212,7 @@ Result<typename Builder::Policy> synthesize_safety_controller_impl(
             });
         }
     }
-    if (storage != SafetyWitnessStorage::buffered) {
+    if (options.witness_storage != SafetyWitnessStorage::buffered) {
         return Result<Policy>::failure({
             ErrorCode::invalid_argument,
             "synthesize_safety_controller",
@@ -211,6 +244,11 @@ Result<typename Builder::Policy> synthesize_safety_controller_impl(
         } -> std::same_as<Result<void>>;
     };
 
+    if (options.prune_failed_commands &&
+        (!emits_witnesses || !supports_safety_pruning<Provider, decltype(on_witness)>)) {
+        return unsupported_pruning();
+    }
+
     auto domain_result = detail::compute_safety_fixed_point(
         provider, safe,
         [&](const Set& current, Set& next, Workspace& workspace) {
@@ -218,8 +256,7 @@ Result<typename Builder::Policy> synthesize_safety_controller_impl(
                 // Each pass overwrites provisional choices. The final pass
                 // leaves only witnesses certified against the stable domain.
                 witnesses.clear();
-                return provider.compute_with_witnesses(
-                    current, current, next, workspace, on_witness);
+                return compute_pass(current, next, workspace, on_witness);
             } else {
                 return provider.compute(current, current, next, workspace);
             }
@@ -310,7 +347,7 @@ Result<typename Builder::Policy> synthesize_safety_controller(
     Builder builder)
 {
     return detail::synthesize_safety_controller_impl(
-        provider, safe, builder, SafetyWitnessStorage::buffered);
+        provider, safe, builder, SafetySynthesisOptions{});
 }
 
 template<class Provider, class Builder>
@@ -327,7 +364,25 @@ Result<typename Builder::Policy> synthesize_safety_controller(
     Builder builder,
     SafetyWitnessStorage storage)
 {
-    return detail::synthesize_safety_controller_impl(provider, safe, builder, storage);
+    return detail::synthesize_safety_controller_impl(
+        provider, safe, builder, SafetySynthesisOptions{storage});
+}
+
+template<class Provider, class Builder>
+    requires PredecessorProvider<Provider>
+          && CommandWitnessProvider<Provider>
+          && PolicyBuilder<Builder>
+          && std::move_constructible<Builder>
+          && std::same_as<
+                 typename Provider::Set,
+                 typename Builder::Set>
+Result<typename Builder::Policy> synthesize_safety_controller(
+    const Provider& provider,
+    const typename Provider::Set& safe,
+    Builder builder,
+    SafetySynthesisOptions options)
+{
+    return detail::synthesize_safety_controller_impl(provider, safe, builder, options);
 }
 
 } // namespace symbolic

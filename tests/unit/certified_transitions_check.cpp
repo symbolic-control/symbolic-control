@@ -3,12 +3,14 @@
 #include <symbolic/reachability/bounded_derivative.hpp>
 #include <symbolic/reachability/monotone.hpp>
 #include <symbolic/transitions/box_successor_cursor.hpp>
+#include <symbolic/transitions/on_demand.hpp>
 
 #include <array>
 #include <bit>
 #include <cfenv>
 #include <cmath>
 #include <cstdint>
+#include <functional>
 #include <iostream>
 #include <limits>
 #include <stdexcept>
@@ -248,6 +250,115 @@ void check_affine_enclosures() {
           "A nonfinite sparse bound was accepted");
 }
 
+struct CountingEnclosure {
+    struct Workspace {};
+    mutable std::size_t calls = 0;
+    mutable bool fail_next = false;
+
+    std::size_t state_dimension() const noexcept { return 2; }
+    std::size_t command_dimension() const noexcept { return 1; }
+    std::size_t disturbance_dimension() const noexcept { return 1; }
+
+    Result<Workspace> make_workspace() const { return Result<Workspace>::success({}); }
+
+    Result<void> enclose(BoxView, ConstVectorView command, BoxView disturbance,
+                         MutableBoxView output, Workspace&) const
+    {
+        ++calls;
+        if (std::exchange(fail_next, false)) {
+            return Result<void>::failure({
+                ErrorCode::backend_failure, "CountingEnclosure", "Injected enclosure failure."
+            });
+        }
+        output.lower[0] = -0.25;
+        output.upper[0] = 0.25;
+        output.lower[1] = command[0] + disturbance.lower[0];
+        output.upper[1] = command[0] + disturbance.upper[0];
+        return Result<void>::success();
+    }
+};
+
+void check_transition_cache() {
+    const auto grid = value(UniformGrid::create(std::array{
+        GridAxis{0, 32, 32, true}, GridAxis{0, 32, 32, false}
+    }));
+    constexpr std::array<Real, 2> levels{0.5, 32.5};
+    const auto commands = value(CartesianCommandSet::create(std::array{ConstVectorView{levels}}));
+    const CountingEnclosure model;
+    constexpr std::array<Real, 1> zero{0.0}, shifted{1.0};
+    using Transitions = OnDemandTransitions<CountingEnclosure>;
+    const auto create = [&](const auto& disturbance, std::size_t budget) {
+        return value(Transitions::create(std::cref(grid), std::cref(commands), std::cref(model),
+                                         {disturbance, disturbance}, budget));
+    };
+    const auto cached = create(zero, 1024);
+    const auto reference = create(zero, 0);
+    auto warm = value(cached.make_workspace());
+    auto cold = value(reference.make_workspace());
+    const auto slots = warm.cache_statistics().slots;
+    check(slots > 0 && slots < grid.cell_count() && cold.cache_statistics().slots == 0,
+          "Transition cache did not respect its configured size");
+    const auto undersized = create(zero, 1);
+    check(value(undersized.make_workspace()).cache_statistics().slots == 0,
+          "A sub-entry budget allocated cache slots");
+
+    constexpr StateId state{1};
+    constexpr CommandId command{1}, exits{2};
+    const auto mapped = value(reference.successors(state, command, cold));
+    value(cached.successors(state, command, warm));
+    const auto hit = value(cached.successors(state, command, warm));
+    check(hit.includes_outside == mapped.includes_outside &&
+          hit.axes[0].count == 2 && hit.axes[0].count == mapped.axes[0].count &&
+          contains(hit.axes[0], 0) && contains(hit.axes[0], 31) &&
+          hit.axes[1].count == 1 && contains(hit.axes[1], 0),
+          "A cache hit changed seam-crossing or ordinary successors");
+    check(model.calls == 2 && warm.cache_statistics().hits == 1 &&
+          warm.cache_statistics().misses == 1,
+          "Repeated query rebuilt a cached enclosure");
+
+    const auto copy = cached;
+    value(copy.successors(state, command, warm));
+    check(model.calls == 2, "An identical configuration copy missed the cache");
+
+    const auto different = create(shifted, 1024);
+    const auto distinct = value(different.successors(state, command, warm));
+    check(contains(distinct.axes[1], 1) && !contains(distinct.axes[1], 0) &&
+          model.calls == 3, "A different disturbance reused cached successors");
+
+    // The next state with this stride and command maps to the same slot.
+    value(cached.successors(StateId{1 + slots}, command, warm));
+    value(cached.successors(state, command, warm));
+    check(warm.cache_statistics().misses == 3 && model.calls == 5,
+          "A hash collision returned the wrong entry");
+
+    model.fail_next = true;
+    const auto failure = cached.successors(state, exits, warm);
+    check(!failure && failure.error().code == ErrorCode::backend_failure,
+          "Failed enclosure did not propagate through the cache");
+    check(value(cached.successors(state, exits, warm)).includes_outside &&
+          value(cached.successors(state, exits, warm)).includes_outside &&
+          warm.cache_statistics().misses == 5 && model.calls == 7,
+          "A failed query was cached or an outside result lost its flag");
+    check(value(cached.successors(outside_state, command, warm)).includes_outside &&
+          model.calls == 7, "The absorbing state queried the enclosure");
+
+    const auto saved_rounding = std::fegetround();
+    const auto other_rounding = saved_rounding == FE_UPWARD ? FE_DOWNWARD : FE_UPWARD;
+    check(std::fesetround(other_rounding) == 0, "Could not change rounding for the cache test");
+    value(cached.successors(state, exits, warm));
+    check(model.calls == 8 && warm.cache_statistics().misses == 6,
+          "A result was reused under a different rounding configuration");
+#if defined(__SSE2__) && (defined(__x86_64__) || defined(__i386__))
+    const auto old = _mm_getcsr();
+    _mm_setcsr(old | (1u << 15));
+    const auto unsupported = cached.successors(state, exits, warm);
+    _mm_setcsr(old);
+    check(!unsupported && unsupported.error().code == ErrorCode::numerical_failure &&
+          model.calls == 8, "A cache hit bypassed the gradual-underflow check");
+#endif
+    check(std::fesetround(saved_rounding) == 0, "Could not restore rounding");
+}
+
 struct ConstantModel {
     struct Workspace {};
     std::size_t state_dimension() const noexcept { return 1; }
@@ -300,6 +411,7 @@ void check_zero_contributions() {
 int main() {
     try {
         check_affine_enclosures();
+        check_transition_cache();
         check_zero_contributions();
         check_outward_steps();
         check_box_mapper();

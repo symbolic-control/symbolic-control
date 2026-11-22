@@ -11,7 +11,7 @@ namespace symbolic::detail {
 template<SuccessorProvider Transitions>
 Result<ReverseTransitionIndex> make_reverse_transition_index(
     const Transitions& transitions,
-    const PackedStateSet& admissible,
+    const WorklistStateMap& state_map,
     std::span<const PackedStateSet::Word> terminal,
     WorklistMemory& memory)
 {
@@ -24,13 +24,14 @@ Result<ReverseTransitionIndex> make_reverse_transition_index(
     const auto commands = transitions.command_count();
     const auto max_pairs = std::min<std::uint64_t>(
         std::numeric_limits<Id>::max(), index.remaining.max_size());
-    if (states > index.offsets.max_size() - 1 || states > max_pairs / commands) {
+    const auto rows = state_map.size();
+    if (rows > index.offsets.max_size() - 1 || rows > max_pairs / commands) {
         throw WorklistDoesNotFit{};
     }
 
-    const auto state_count = static_cast<std::size_t>(states);
-    index.offsets.resize(state_count + 1);
-    index.remaining.resize(static_cast<std::size_t>(states * commands));
+    const auto row_count = static_cast<std::size_t>(rows);
+    index.offsets.resize(row_count + 1);
+    index.remaining.resize(static_cast<std::size_t>(rows * commands));
 
     auto workspace_result = transitions.make_workspace();
     if (!workspace_result) {
@@ -39,16 +40,16 @@ Result<ReverseTransitionIndex> make_reverse_transition_index(
         return Return::failure(std::move(error));
     }
     auto workspace = std::move(workspace_result).value();
-    const auto allowed = admissible.words();
     std::pmr::vector<Id> staged(&memory);
 
-    for (std::size_t state = 1; state <= state_count; ++state) {
-        if (!contains_packed_state(allowed, state)
+    for (std::size_t source = 1; source <= row_count; ++source) {
+        const auto state = state_map.state_at(source).value;
+        if (!state_map.row_is_admissible(source)
             || (!terminal.empty() && contains_packed_state(terminal, state))) {
             continue;
         }
 
-        const auto row = (state - 1) * static_cast<std::size_t>(commands);
+        const auto pair_start = (source - 1) * static_cast<std::size_t>(commands);
         for (std::uint64_t command = 1; command <= commands; ++command) {
             const auto failure = [state, command](Error error) {
                 error.message += " [make_reverse_transition_index: state "
@@ -80,11 +81,12 @@ Result<ReverseTransitionIndex> make_reverse_transition_index(
                         "Successor " + std::to_string(successor) + " is out of range."
                     });
                 }
-                if (!contains_packed_state(allowed, static_cast<std::size_t>(successor))) {
+                const auto successor_row = state_map.row_of(StateId{successor});
+                if (successor_row == 0) {
                     staged.resize(begin);
                     break;
                 }
-                if (staged.size() - begin == state_count) {
+                if (staged.size() - begin == row_count) {
                     return failure(Error{
                         ErrorCode::internal_invariant_violation,
                         "make_reverse_transition_index",
@@ -94,10 +96,10 @@ Result<ReverseTransitionIndex> make_reverse_transition_index(
                 if (staged.size() == staged.max_size()) {
                     throw WorklistDoesNotFit{};
                 }
-                staged.push_back(static_cast<Id>(successor));
+                staged.push_back(static_cast<Id>(successor_row));
             }
 
-            const auto pair = row + static_cast<std::size_t>(command - 1);
+            const auto pair = pair_start + static_cast<std::size_t>(command - 1);
             index.remaining[pair] = static_cast<Id>(staged.size() - begin);
             for (auto i = begin; i < staged.size(); ++i) {
                 ++index.offsets[staged[i]];
