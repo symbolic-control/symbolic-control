@@ -1,3 +1,4 @@
+#include "../../apps/thermal/common_heater.hpp"
 #include "../../apps/thermal/factored.hpp"
 
 #include <algorithm>
@@ -212,6 +213,30 @@ void check_stencil_windows() {
     }
 }
 
+void check_common_heater() {
+    const std::array<WholeBoxImage, 3> expected{{{16190, 20965}, {17081, 21721}, {17972, 22477}}};
+    for (std::size_t digit = 0; digit < expected.size(); ++digit) {
+        const auto image = whole_box_image(digit);
+        check(image.lower == expected[digit].lower && image.upper == expected[digit].upper,
+              "Whole-box bounds disagree with the exact model.");
+        check(image.inside_comfort() == (digit == 1), "Wrong constant heater certificate.");
+    }
+    check(!CommonHeaterPolicy::synthesize(2), "Accepted an invalid ring size.");
+    const auto common = checked(CommonHeaterPolicy::synthesize(1'000'000'000));
+    const FactoredAbstraction abstraction;
+    const auto local = checked(FactoredSafetyPolicy::synthesize(3, abstraction));
+    check(common.room_count() == 1'000'000'000 && local.common_heater() == common.heater_level(),
+          "Broadcast certificate differs from the independently synthesized common heater.");
+    for (int sum = 0; sum < neighbour_sums; ++sum) {
+        for (int own = 0; own < cells_per_room; ++own) {
+            const auto& row = abstraction.successors(sum, own, common.heater_digit());
+            check(!row.exits && row.first < row.past_last, "Broadcast command lost an ordinary cell.");
+        }
+    }
+    check(common.heater_digit() != local.minimum_heater_digit(9, 9, 9),
+          "The test must distinguish a common heater from the local minimum.");
+}
+
 void check_large_ring() {
     constexpr std::size_t rooms = 48;
     const FactoredAbstraction factored;
@@ -234,6 +259,7 @@ int main() {
         check_threshold_certificate();
         check_stencil_windows();
         check_large_ring();
+        check_common_heater();
         std::cout << "Thermal factored abstraction and controller checks passed\n";
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

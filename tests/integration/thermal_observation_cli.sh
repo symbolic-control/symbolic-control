@@ -67,4 +67,22 @@ reject "$thermal" --rooms 3 --solver factored --observe --observe-digits "$tmp/c
 reject "$thermal" --rooms 3 --solver factored --baseline-text-io
 reject "$thermal" --rooms 3 --solver factored --stencil invalid --observe
 reject "$thermal" --rooms 3 --solver generic --stencil simd --observe
+set -- --rooms 3 --solver common-heater
+"$thermal" "$@" --observe < "$tmp/temperatures" > "$tmp/log"
+grep -qx 'broadcast_digit=1' "$tmp/log"
+grep -qx 'repeat=3' "$tmp/log"
+printf '16 17 22\n' | "$thermal" "$@" --observe > "$tmp/log"
+grep -qx 'decision=outside_physical_domain' "$tmp/log"
+printf '16 17 invalid\n' | reject "$thermal" "$@" --observe
+"$thermal" "$@" --observe-cells "$tmp/cells" > "$tmp/log"
+grep -qx 'broadcast_digit=1' "$tmp/log"
+printf '\001\001\001' > "$tmp/common"
+"$thermal" "$@" --observe-digits "$tmp/cells" "$tmp/heaters" > "$tmp/log"
+cmp "$tmp/common" "$tmp/heaters"
+printf '\377' >> "$tmp/cells"
+reject "$thermal" "$@" --observe-cells "$tmp/cells"
+reject "$thermal" --rooms 4 --solver common-heater --observe-digits "$tmp/cells" "$tmp/heaters"
+cmp "$tmp/common" "$tmp/heaters"
+"$thermal" --rooms 1000000000 --solver common-heater > "$tmp/log"
+grep -qx 'winning_states=10\^1000000000' "$tmp/log"
 echo 'Thermal observation CLI checks passed'

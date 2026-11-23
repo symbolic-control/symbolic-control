@@ -235,3 +235,28 @@ Measure the window kernel separately from full-process time. Keep the input
 file, output destination type, compiler target, worker count and cache
 conditions fixed when comparing modes. `synthesis_seconds` includes the
 threshold check when selected. Command evaluation occurs after synthesis.
+
+#### Common-heater certificate
+
+`--solver common-heater` tests legal heater levels in digit order. Exact integer
+extrema of one affine room over the full comfort box suffice for every room in
+the homogeneous ring. For heater 0.3 the image is [17.081, 21.721] degrees,
+inside [17, 22]. Repeating this heater preserves every ordinary cell, so the
+entire specified box is the maximal safety domain. Other configurations that
+fail this certificate require a different solver.
+
+The certificate stores a digit and a room count. Synthesis takes constant work
+in the number of rooms, with no local transition table or global identifiers.
+The reported abstraction time is zero. This policy selects a common safe
+heater even in cells where the factored minimum-heater controller turns it off.
+
+```sh
+build/bin/thermal --rooms 1000000000 --solver common-heater
+build/bin/thermal --rooms 3 --solver common-heater --observe-cells cells.bin
+```
+
+`--observe` (temperatures on stdin) and `--observe-cells FILE` (binary digits)
+validate one entry per room and report `broadcast_digit` and `repeat` for a
+winning observation. `--observe-digits INPUT OUTPUT` also writes one digit per
+room to a binary file. Validation and expanded output take linear time with
+bounded working memory. Measure these separately from certificate construction.

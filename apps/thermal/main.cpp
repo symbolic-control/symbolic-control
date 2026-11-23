@@ -6,6 +6,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
 #include <iomanip>
 #include <iostream>
 #include <iterator>
@@ -32,7 +33,7 @@ using namespace symbolic;
 using namespace symbolic::thermal;
 using Clock = std::chrono::steady_clock;
 
-enum class Solver { generic, factored };
+enum class Solver { generic, factored, common_heater };
 
 struct NamedStencil {
     std::string_view name;
@@ -50,14 +51,16 @@ struct Options {
     bool observe = false;
     bool baseline_text_io = false;
     std::optional<DigitFiles> digit_files;
+    std::optional<std::filesystem::path> broadcast_cells;
     std::optional<NamedStencil> stencil;
 };
 
 constexpr auto max_flat_rooms = std::numeric_limits<std::uint64_t>::digits10;
 
 void usage(std::ostream& output) {
-    output << "Usage: thermal --rooms N [--solver generic|factored] [--threads T]\n"
-              "       [--observe [--baseline-text-io] | --observe-digits CELLS.bin HEATERS.bin]\n"
+    output << "Usage: thermal --rooms N [--solver generic|factored|common-heater] [--threads T]\n"
+              "       [--observe [--baseline-text-io] | --observe-digits CELLS.bin HEATERS.bin\n"
+              "        | --observe-cells CELLS.bin (common-heater broadcast)]\n"
               "       [--stencil table|threshold|simd]\n";
 }
 
@@ -91,6 +94,13 @@ Options parse(int argc, char** argv) {
             arg += 2;
             continue;
         }
+        if (name == "--observe-cells") {
+            if (++arg == argc || options.broadcast_cells) {
+                throw std::invalid_argument("Use --observe-cells with one input file.");
+            }
+            options.broadcast_cells = argv[arg];
+            continue;
+        }
         if (name != "--rooms" && name != "--threads" && name != "--solver" && name != "--stencil") {
             throw std::invalid_argument("Unknown option " + std::string(name));
         }
@@ -112,12 +122,21 @@ Options parse(int argc, char** argv) {
             options.solver = Solver::generic;
         } else if (value == "factored") {
             options.solver = Solver::factored;
+        } else if (value == "common-heater") {
+            options.solver = Solver::common_heater;
         } else {
-            throw std::invalid_argument("Expected --solver generic or --solver factored.");
+            throw std::invalid_argument("Expected --solver generic, factored or common-heater.");
         }
     }
     if ((options.observe && options.digit_files) || (options.baseline_text_io && !options.observe)) {
         throw std::invalid_argument("Select one observation format. --baseline-text-io requires --observe.");
+    }
+    if (options.broadcast_cells && (options.solver != Solver::common_heater ||
+                                   options.observe || options.digit_files)) {
+        throw std::invalid_argument("--observe-cells selects the common-heater binary input and broadcast output.");
+    }
+    if (options.solver == Solver::common_heater && (options.threads != 1 || options.baseline_text_io)) {
+        throw std::invalid_argument("The common-heater solver uses serial, streaming observation I/O.");
     }
     if (options.rooms < minimum_rooms) {
         throw std::invalid_argument("Use --rooms with at least three rooms.");
@@ -230,6 +249,38 @@ void run_generic(const Options& options, ConstVectorView observation) {
     }
 }
 
+void report_full_domain(std::size_t rooms) {
+    const auto count = rooms <= max_flat_rooms
+        ? "1" + std::string(rooms, '0') : "10^" + std::to_string(rooms);
+    std::cout << "ordinary_states=" << count << '\n'
+              << "winning_states=" << count << '\n'
+              << "winning_percent=100\n";
+}
+
+void run_common_heater(const Options& options) {
+    const auto start = Clock::now();
+    const auto policy = checked(CommonHeaterPolicy::synthesize(options.rooms));
+    const auto synthesized = Clock::now();
+    report_times(options, "common-heater", "serial", start, start, synthesized);
+    report_full_domain(options.rooms);
+    std::cout << "common_heater=" << policy.heater_level() << '\n';
+
+    if (options.observe) {
+        if (!read_comfort_membership(std::cin, options.rooms)) {
+            std::cout << "decision=outside_physical_domain\n";
+            return;
+        }
+    } else if (options.broadcast_cells) {
+        validate_cell_file(*options.broadcast_cells, options.rooms);
+    } else if (options.digit_files) {
+        write_common_heaters(*options.digit_files, policy);
+    } else {
+        return;
+    }
+    std::cout << "decision=apply_command\nbroadcast_digit=" << static_cast<unsigned>(policy.heater_digit())
+              << "\nrepeat=" << policy.room_count() << '\n';
+}
+
 void run_factored(const Options& options, ConstVectorView observation) {
     const bool compact_text = options.observe && !options.baseline_text_io;
     std::vector<CellDigit> text_cells;
@@ -244,16 +295,12 @@ void run_factored(const Options& options, ConstVectorView observation) {
         options.rooms, abstraction, {stencil.kernel, options.threads}));
     const auto synthesized = Clock::now();
 
-    const auto state_count = options.rooms <= max_flat_rooms
-        ? "1" + std::string(options.rooms, '0') : "10^" + std::to_string(options.rooms);
     report_times(options, "factored", options.threads == 1 ? "serial" : "openmp",
                  start, abstracted, synthesized);
     if (options.observe || options.digit_files) {
         std::cout << "stencil=" << stencil.name << '\n';
     }
-    std::cout << "ordinary_states=" << state_count << '\n'
-              << "winning_states=" << state_count << '\n'
-              << "winning_percent=100\n";
+    report_full_domain(options.rooms);
     if (const auto level = policy.common_heater()) {
         std::cout << "common_heater=" << *level << '\n';
     }
@@ -305,8 +352,10 @@ int main(int argc, char** argv) {
         }
         if (options.solver == Solver::generic) {
             run_generic(options, observation);
-        } else {
+        } else if (options.solver == Solver::factored) {
             run_factored(options, observation);
+        } else {
+            run_common_heater(options);
         }
         std::cout.flush();
         if (!std::cout) {

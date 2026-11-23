@@ -17,12 +17,20 @@ namespace {
 
 constexpr std::size_t block_size = 64 * 1024;
 
-std::ifstream open_cells(const DigitFiles& files) {
-    std::ifstream input(files.cells, std::ios::binary);
+std::ifstream open_cells(const std::filesystem::path& path) {
+    std::ifstream input(path, std::ios::binary);
     if (!input) {
-        throw std::runtime_error("Cannot open cell input: " + files.cells.string());
+        throw std::runtime_error("Cannot open cell input: " + path.string());
     }
     return input;
+}
+
+Real read_temperature(std::istream& input) {
+    Real temperature;
+    if (!(input >> temperature) || !std::isfinite(temperature)) {
+        throw std::invalid_argument("Expected one finite temperature per room on stdin.");
+    }
+    return temperature;
 }
 
 void read_digits(std::istream& input, std::span<CellDigit> digits) {
@@ -117,10 +125,7 @@ std::vector<CellDigit> read_temperature_cells(std::istream& input, std::size_t r
     std::vector<CellDigit> result(rooms);
     bool inside = true;
     for (auto& digit : result) {
-        Real temperature;
-        if (!(input >> temperature) || !std::isfinite(temperature)) {
-            throw std::invalid_argument("Expected one finite temperature per room on stdin.");
-        }
+        const Real temperature = read_temperature(input);
         if (temperature < minimum_temperature || temperature > maximum_temperature) {
             inside = false;
         } else {
@@ -131,6 +136,41 @@ std::vector<CellDigit> read_temperature_cells(std::istream& input, std::size_t r
         return {};
     }
     return result;
+}
+
+bool read_comfort_membership(std::istream& input, std::size_t rooms) {
+    bool inside = true;
+    while (rooms != 0) {
+        const Real temperature = read_temperature(input);
+        inside &= minimum_temperature <= temperature && temperature <= maximum_temperature;
+        --rooms;
+    }
+    return inside;
+}
+
+void validate_cell_file(const std::filesystem::path& cells, std::size_t rooms) {
+    auto input = open_cells(cells);
+    std::array<CellDigit, block_size> buffer;
+    while (rooms != 0) {
+        const auto count = std::min(rooms, buffer.size());
+        read_digits(input, std::span(buffer).first(count));
+        rooms -= count;
+    }
+    require_end(input);
+}
+
+void write_common_heaters(const DigitFiles& files, const CommonHeaterPolicy& policy) {
+    validate_cell_file(files.cells, policy.room_count());
+    PendingHeaterFile output(files);
+    std::array<HeaterDigit, block_size> buffer;
+    buffer.fill(policy.heater_digit());
+    auto remaining = policy.room_count();
+    while (remaining != 0) {
+        const auto count = std::min(remaining, buffer.size());
+        output.write(std::span(buffer).first(count));
+        remaining -= count;
+    }
+    output.publish();
 }
 
 void print_heater_digits(std::ostream& output, std::span<const HeaterDigit> digits) {
@@ -158,7 +198,7 @@ void print_heater_digits(std::ostream& output, std::span<const HeaterDigit> digi
 }
 
 std::vector<Real> read_cell_representatives(const DigitFiles& files, std::size_t rooms) {
-    auto input = open_cells(files);
+    auto input = open_cells(files.cells);
     std::vector<CellDigit> digits(rooms);
     read_digits(input, digits);
     require_end(input);
@@ -182,7 +222,7 @@ void write_generic_heaters(const DigitFiles& files, ConstVectorView heaters) {
 }
 
 void write_factored_heaters(const DigitFiles& files, const FactoredSafetyPolicy& policy) {
-    auto input = open_cells(files);
+    auto input = open_cells(files.cells);
     std::array<CellDigit, 2> first;
     read_digits(input, first);
     PendingHeaterFile output(files);

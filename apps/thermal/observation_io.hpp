@@ -4,6 +4,7 @@
 #pragma once
 
 #include "factored.hpp"
+#include "common_heater.hpp"
 
 #include <filesystem>
 #include <iosfwd>
@@ -19,6 +20,10 @@ struct DigitFiles {
 // The ring has at least three rooms. An empty result denotes a finite
 // outside observation. Malformed or nonfinite input is an error.
 std::vector<CellDigit> read_temperature_cells(std::istream& input, std::size_t rooms);
+// Consumes the entire observation, including after a finite outside temperature.
+bool read_comfort_membership(std::istream& input, std::size_t rooms);
+void validate_cell_file(const std::filesystem::path& cells, std::size_t rooms);
+void write_common_heaters(const DigitFiles& files, const CommonHeaterPolicy& policy);
 void print_heater_digits(std::ostream& output, std::span<const HeaterDigit> digits);
 
 // The generic solver uses its own quantizer on exact interior representatives
