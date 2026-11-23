@@ -1,5 +1,6 @@
 #include "observation_io.hpp"
 
+#include <algorithm>
 #include <bit>
 #include <charconv>
 #include <chrono>
@@ -7,6 +8,7 @@
 #include <cstdint>
 #include <iomanip>
 #include <iostream>
+#include <iterator>
 #include <limits>
 #include <optional>
 #include <stdexcept>
@@ -32,6 +34,15 @@ using Clock = std::chrono::steady_clock;
 
 enum class Solver { generic, factored };
 
+struct NamedStencil {
+    std::string_view name;
+    StencilKernel kernel;
+};
+
+constexpr NamedStencil stencil_choices[] = {
+    {"table", StencilKernel::table}, {"threshold", StencilKernel::threshold}, {"simd", StencilKernel::simd}
+};
+
 struct Options {
     std::size_t rooms = 0;
     std::size_t threads = 1;
@@ -39,13 +50,15 @@ struct Options {
     bool observe = false;
     bool baseline_text_io = false;
     std::optional<DigitFiles> digit_files;
+    std::optional<NamedStencil> stencil;
 };
 
 constexpr auto max_flat_rooms = std::numeric_limits<std::uint64_t>::digits10;
 
 void usage(std::ostream& output) {
     output << "Usage: thermal --rooms N [--solver generic|factored] [--threads T]\n"
-              "       [--observe [--baseline-text-io] | --observe-digits CELLS.bin HEATERS.bin]\n";
+              "       [--observe [--baseline-text-io] | --observe-digits CELLS.bin HEATERS.bin]\n"
+              "       [--stencil table|threshold|simd]\n";
 }
 
 std::size_t positive_integer(std::string_view argument) {
@@ -78,7 +91,7 @@ Options parse(int argc, char** argv) {
             arg += 2;
             continue;
         }
-        if (name != "--rooms" && name != "--threads" && name != "--solver") {
+        if (name != "--rooms" && name != "--threads" && name != "--solver" && name != "--stencil") {
             throw std::invalid_argument("Unknown option " + std::string(name));
         }
         if (++arg == argc) {
@@ -89,6 +102,12 @@ Options parse(int argc, char** argv) {
             options.rooms = positive_integer(value);
         } else if (name == "--threads") {
             options.threads = positive_integer(value);
+        } else if (name == "--stencil") {
+            const auto choice = std::ranges::find(stencil_choices, value, &NamedStencil::name);
+            if (choice == std::end(stencil_choices)) {
+                throw std::invalid_argument("Expected --stencil table, threshold or simd.");
+            }
+            options.stencil = *choice;
         } else if (value == "generic") {
             options.solver = Solver::generic;
         } else if (value == "factored") {
@@ -106,8 +125,12 @@ Options parse(int argc, char** argv) {
     if (options.solver == Solver::generic && options.rooms > max_flat_rooms) {
         throw std::invalid_argument("The grid exceeds 64-bit state IDs. Use --solver factored.");
     }
-    if (options.solver == Solver::factored && options.threads != 1) {
-        throw std::invalid_argument("Use --solver generic for a multi-threaded run.");
+    const bool observing = options.observe || options.digit_files.has_value();
+    if (options.stencil && (options.solver != Solver::factored || !observing)) {
+        throw std::invalid_argument("--stencil requires a factored observation.");
+    }
+    if (options.solver == Solver::factored && options.threads > 1 && (!observing || !openmp_available())) {
+        throw std::invalid_argument("Multiple factored workers require an observation and an OPENMP=1 build.");
     }
     return options;
 }
@@ -216,12 +239,18 @@ void run_factored(const Options& options, ConstVectorView observation) {
     const auto start = Clock::now();
     const FactoredAbstraction abstraction;
     const auto abstracted = Clock::now();
-    const auto policy = checked(FactoredSafetyPolicy::synthesize(options.rooms, abstraction));
+    const auto stencil = options.stencil.value_or(stencil_choices[0]);
+    const auto policy = checked(FactoredSafetyPolicy::synthesize(
+        options.rooms, abstraction, {stencil.kernel, options.threads}));
     const auto synthesized = Clock::now();
 
     const auto state_count = options.rooms <= max_flat_rooms
         ? "1" + std::string(options.rooms, '0') : "10^" + std::to_string(options.rooms);
-    report_times(options, "factored", "serial", start, abstracted, synthesized);
+    report_times(options, "factored", options.threads == 1 ? "serial" : "openmp",
+                 start, abstracted, synthesized);
+    if (options.observe || options.digit_files) {
+        std::cout << "stencil=" << stencil.name << '\n';
+    }
     std::cout << "ordinary_states=" << state_count << '\n'
               << "winning_states=" << state_count << '\n'
               << "winning_percent=100\n";

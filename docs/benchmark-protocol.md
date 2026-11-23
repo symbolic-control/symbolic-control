@@ -139,7 +139,7 @@ commands and on-demand transition provider. Its synthesis phase includes the
 lazy transition queries and dense policy construction. `--threads N` sets its
 worker limit. An OpenMP build uses the OpenMP backend for limits above one.
 
-The serial `factored` solver builds a shared table of ordinary successor
+The `factored` solver builds a shared table of ordinary successor
 ranges and possible exits using exact integer arithmetic. Each local entry
 depends on the sum of the neighbouring cell digits, the room's own cell digit
 and a heater digit. The original ordinary successors are the Cartesian product
@@ -163,8 +163,8 @@ boundaries and external peak RSS measurement for both strategies.
 | CLI option | Input | Output | Factored observation memory |
 | --- | --- | --- | --- |
 | `--observe --baseline-text-io` | Temperatures on stdin | Heater levels on stdout | 17 bytes/room on binary64 builds |
-| `--observe` | Same temperatures | Same heater levels | 1 byte/room plus a fixed text buffer |
-| `--observe-digits CELLS.bin HEATERS.bin` | Cell digits in a binary file | Heater digits in a binary file | One 64 KiB block plus fixed bookkeeping and stream buffers |
+| `--observe` | Same temperatures | Same heater levels | 1 byte/room plus bounded stencil and text buffers |
+| `--observe-digits CELLS.bin HEATERS.bin` | Cell digits in a binary file | Heater digits in a binary file | 64 KiB + 2 bytes of stencil buffers plus fixed bookkeeping and stream buffers |
 
 The binary format is exactly one unsigned byte per room in ring order, with no
 header, separators or newline. Input digits 0 through 9 use the same half-open
@@ -190,3 +190,48 @@ commands, whole-process wall time and peak RSS. Record whether files were
 cached and whether output went to a file or a sink. The reported abstraction
 and synthesis timers exclude observation I/O. If preprocessing a temperature
 file into digits is part of the workload, time that step separately.
+
+#### Three-room stencil ablation
+
+Both factored observation formats accept `--stencil table|threshold|simd`.
+The default `table` looks up the minimum safe heater. The other two modes fit
+integer cutoffs to the synthesized masks and verify the selected digit for
+all 19 neighbour sums and 10 own-cell digits. If a row disagrees, the requested
+threshold mode reports an error. On the competition ring the resulting digit
+is 1 when `left + right + (own >= 5) < 4`, and 0 otherwise.
+
+| Mode | Computation |
+| --- | --- |
+| `table` | Looks up the allowed mask and selects its lowest set bit |
+| `threshold` | Evaluates the certified rule with an ordinary C++ loop |
+| `simd` | Evaluates the same rule across independent byte lanes using OpenMP SIMD |
+
+The supplied GCC build enables the SIMD kernel even with one worker and the
+default build profile. Use `AUTOVEC=0` to disable ordinary automatic
+vectorization while retaining the explicit SIMD loop. This isolates the
+table-to-threshold gain from the threshold-to-SIMD gain.
+
+```sh
+make -j4 AUTOVEC=0 apps
+thermal=build/O2-no-autovec/bin/thermal
+for mode in table threshold simd; do
+    "$thermal" --rooms 10000000 --solver factored --stencil "$mode" \
+        --observe-digits cells.bin "heaters-$mode.bin"
+done
+cmp heaters-table.bin heaters-threshold.bin
+cmp heaters-table.bin heaters-simd.bin
+```
+
+Use `make OPENMP=1 AUTOVEC=0 apps` and the executable in
+`build/O2-openmp-no-autovec/bin` to vary `--threads N` independently for
+each kernel. One worker is the default. Each worker reads a window with two
+halo digits and writes a disjoint slice of output. A worker gets at least
+4,096 outputs when a team is used. Streaming processes at most 32,768 outputs
+per window, so at most eight workers participate. This bound applies to the
+CLI buffers. Direct callers can pass larger disjoint windows to
+`evaluate_window_unchecked` after validating the input digits.
+
+Measure the window kernel separately from full-process time. Keep the input
+file, output destination type, compiler target, worker count and cache
+conditions fixed when comparing modes. `synthesis_seconds` includes the
+threshold check when selected. Command evaluation occurs after synthesis.

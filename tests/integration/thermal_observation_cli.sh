@@ -29,7 +29,16 @@ for solver in generic factored; do
     done
 done
 
-# Repeat a three-room pattern with a known command across multiple 64 KiB reads.
+for stencil in table threshold simd; do
+    "$thermal" --rooms 3 --solver factored --stencil "$stencil" --observe < "$tmp/temperatures" > "$tmp/log"
+    grep -qx "stencil=$stencil" "$tmp/log"
+    grep -qx 'heaters=0 0 0.3' "$tmp/log"
+    "$thermal" --rooms 3 --solver factored --stencil "$stencil" --observe --baseline-text-io \
+        < "$tmp/temperatures" > "$tmp/log"
+    grep -qx 'heaters=0 0 0.3' "$tmp/log"
+done
+
+# Repeat a three-room pattern with a known command across multiple input windows.
 rooms=3
 while [ "$rooms" -lt 131072 ]; do
     for file in cells expected; do
@@ -38,9 +47,11 @@ while [ "$rooms" -lt 131072 ]; do
     done
     rooms=$((rooms * 2))
 done
-set -- --solver factored --observe-digits "$tmp/cells" "$tmp/heaters"
-"$thermal" "$@" --rooms "$rooms" > "$tmp/log"
-cmp "$tmp/heaters" "$tmp/expected"
+for stencil in table threshold simd; do
+    set -- --solver factored --stencil "$stencil" --observe-digits "$tmp/cells" "$tmp/heaters"
+    "$thermal" "$@" --rooms "$rooms" > "$tmp/log"
+    cmp "$tmp/heaters" "$tmp/expected"
+done
 reject "$thermal" "$@" --rooms "$((rooms + 1))"
 cmp "$tmp/heaters" "$tmp/expected"
 reject "$thermal" "$@" --rooms "$((rooms - 1))"
@@ -54,4 +65,6 @@ ln "$tmp/cells" "$tmp/alias"
 reject "$thermal" --rooms 3 --solver factored --observe-digits "$tmp/cells" "$tmp/alias"
 reject "$thermal" --rooms 3 --solver factored --observe --observe-digits "$tmp/cells" "$tmp/heaters"
 reject "$thermal" --rooms 3 --solver factored --baseline-text-io
+reject "$thermal" --rooms 3 --solver factored --stencil invalid --observe
+reject "$thermal" --rooms 3 --solver generic --stencil simd --observe
 echo 'Thermal observation CLI checks passed'

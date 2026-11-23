@@ -26,7 +26,7 @@ void print_heater_digits(std::ostream& output, std::span<const HeaterDigit> digi
 std::vector<Real> read_cell_representatives(const DigitFiles& files, std::size_t rooms);
 void write_generic_heaters(const DigitFiles& files, ConstVectorView heaters);
 
-// Stream the ring using one fixed-size byte buffer. Publish the command file
+// Stream the ring using bounded input and output buffers. Publish the command file
 // only after validating the full observation and completing the output.
 void write_factored_heaters(const DigitFiles& files, const FactoredSafetyPolicy& policy);
 

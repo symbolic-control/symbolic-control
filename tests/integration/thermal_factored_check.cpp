@@ -1,5 +1,6 @@
 #include "../../apps/thermal/factored.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -7,9 +8,11 @@
 #include <limits>
 #include <stdexcept>
 #include <utility>
+#include <vector>
 
 #include <symbolic/controllers/dense_policy_builder.hpp>
 #include <symbolic/controllers/state_feedback_controller.hpp>
+#include <symbolic/execution/openmp.hpp>
 #include <symbolic/reachability/monotone.hpp>
 #include <symbolic/synthesis/explicit_predecessor.hpp>
 #include <symbolic/synthesis/safety_controller.hpp>
@@ -84,6 +87,7 @@ void check_thermal_ablation() {
     const auto generic = checked(synthesize_safety_controller(
         predecessor, safe, std::move(builder), SafetyWitnessStorage::reuse_builder));
     const auto local = checked(FactoredSafetyPolicy::synthesize(rooms, factored));
+    const auto simd = checked(FactoredSafetyPolicy::synthesize(rooms, factored, {StencilKernel::simd, 1}));
     check(checked(generic.winning_domain().equals(safe)), "The winning domain lost a cell.");
     check(local.common_heater() == 0.3, "The common-heater certificate changed.");
 
@@ -101,6 +105,9 @@ void check_thermal_ablation() {
         check(local_command == explicit_command, "Ablation changed the smallest safe command.");
         auto in_place = digits;
         checked(local.evaluate_cells_in_place(in_place));
+        auto vectorized = digits;
+        checked(simd.evaluate_cells_in_place(vectorized));
+        check(vectorized == in_place, "SIMD disagrees with the minimum certified heater.");
         for (std::size_t i = 0; i < rooms; ++i) {
             check(digits[i] == coordinates[i], "Ablation changed boundary ownership.");
             check(in_place[i] < heater_levels.size() && heater_levels[in_place[i]] == explicit_command[i],
@@ -129,8 +136,80 @@ void check_thermal_ablation() {
     const auto original = digits;
     check(!local.evaluate_cells_in_place(digits) && digits == original,
           "Invalid digit changed the in-place observation.");
+    check(!simd.evaluate_cells_in_place(digits) && digits == original,
+          "Invalid digit changed the SIMD in-place observation.");
     check(!local.evaluate_cells_in_place(std::span(digits).first(2)) && digits == original,
           "Wrong digit count changed the in-place observation.");
+}
+
+void check_threshold_certificate() {
+    LocalHeaterMasks masks{};
+    for (int sum = 0; sum < neighbour_sums; ++sum) {
+        for (int own = 0; own < cells_per_room; ++own) {
+            masks[sum][own] = sum + (own >= 6) < 8 ? 0b110 : 0b101;
+        }
+    }
+    const auto rule = HeaterThreshold::certify(masks);
+    check(rule && rule->sum_cutoff == 8 && rule->own_cutoff == 6, "Wrong derived cutoffs.");
+    for (const auto incompatible : {0b110, 0b100, 0b000}) {
+        masks.back().back() = static_cast<std::uint8_t>(incompatible);
+        check(!HeaterThreshold::certify(masks), "An incompatible row passed threshold certification.");
+    }
+}
+
+void check_stencil_windows() {
+    const FactoredAbstraction abstraction;
+    const auto bad_workers = FactoredSafetyPolicy::synthesize(3, abstraction, {StencilKernel::simd, 0});
+    check(!bad_workers, "Accepted a zero stencil worker limit.");
+    if (!openmp_available()) {
+        check(!FactoredSafetyPolicy::synthesize(3, abstraction, {StencilKernel::simd, 2}),
+              "Accepted multiple factored workers without OpenMP.");
+    }
+    // The centres of consecutive triples exercise all 1,000 ordered neighbourhoods
+    // inside the vector body. The two extra input digits supply wraparound halos.
+    constexpr std::size_t tile = stencil_block_rooms;
+    const std::size_t lengths[]{3, 7, 8, 15, 16, 17, 31, 32, 33, 63, 64, 65,
+                                tile - 1, tile, tile + 1, 2 * tile + 3};
+    for (const auto n : lengths) {
+        std::vector<CellDigit> window{0};
+        window.reserve(n + 2);
+        constexpr int divisor[]{100, 10, 1};
+        for (std::size_t i = 0; i < n; ++i) {
+            window.push_back(static_cast<CellDigit>((i / 3 / divisor[i % 3]) % 10));
+        }
+        window.front() = window.back();
+        window.push_back(window[1]);
+        const auto cells = std::span<const CellDigit>(window).subspan(1, n);
+        const auto reference = checked(FactoredSafetyPolicy::synthesize(n, abstraction));
+        std::vector<HeaterDigit> expected(n);
+        std::vector<Real> temperatures(n);
+        for (std::size_t i = 0; i < n; ++i) {
+            expected[i] = reference.minimum_heater_digit(window[i], window[i + 1], window[i + 2]);
+            temperatures[i] = minimum_temperature + Real{0.5} * cells[i];
+        }
+        for (const auto kernel : {StencilKernel::table, StencilKernel::threshold, StencilKernel::simd}) {
+            for (const auto workers : {1u, 3u}) {
+                if (workers > 1 && !openmp_available()) {
+                    continue;
+                }
+                const auto policy = checked(FactoredSafetyPolicy::synthesize(n, abstraction, {kernel, workers}));
+                std::vector<HeaterDigit> guarded(n + 2, 255);
+                auto output = std::span(guarded).subspan(1, n);
+                policy.evaluate_window_unchecked(window, output);
+                check(std::ranges::equal(output, expected) && guarded.front() == 255 && guarded.back() == 255,
+                      "A stencil lane, tail or guard byte is incorrect.");
+                std::copy(cells.begin(), cells.end(), output.begin());
+                checked(policy.evaluate_cells_in_place(output));
+                check(std::ranges::equal(output, expected), "In-place stencil lost a tile or ring neighbour.");
+                std::vector<Real> levels(n);
+                check(checked(policy.evaluate(temperatures, output, levels)) && std::ranges::equal(output, cells),
+                      "Concrete stencil changed the quantized observation.");
+                for (std::size_t i = 0; i < n; ++i) {
+                    check(levels[i] == heater_levels[expected[i]], "Concrete stencil returned a different heater.");
+                }
+            }
+        }
+    }
 }
 
 void check_large_ring() {
@@ -152,6 +231,8 @@ void check_large_ring() {
 int main() {
     try {
         check_thermal_ablation();
+        check_threshold_certificate();
+        check_stencil_windows();
         check_large_ring();
         std::cout << "Thermal factored abstraction and controller checks passed\n";
     } catch (const std::exception& error) {

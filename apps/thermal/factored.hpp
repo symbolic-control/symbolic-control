@@ -14,13 +14,9 @@
 #include <span>
 #include <utility>
 
-#include "../../models/thermal/ring.hpp"
+#include "stencil.hpp"
 
 namespace symbolic::thermal {
-
-using CellDigit = std::uint8_t;
-using HeaterDigit = std::uint8_t;
-inline constexpr int neighbour_sums = 2 * cells_per_room - 1;
 
 /** @brief Returns the half-open cell owner, including 22 in the final cell.
  *  @pre The temperature is finite and inside the closed comfort interval.
@@ -110,7 +106,7 @@ public:
      */
     [[nodiscard]]
     static Result<FactoredSafetyPolicy> synthesize(
-        std::size_t rooms, const FactoredAbstraction& abstraction)
+        std::size_t rooms, const FactoredAbstraction& abstraction, StencilExecution execution = {})
     {
         constexpr auto operation = "FactoredSafetyPolicy::synthesize";
         if (rooms < minimum_rooms) {
@@ -138,6 +134,10 @@ public:
                 policy.common_ &= mask;
             }
         }
+        auto configured = policy.configure_stencil(execution);
+        if (!configured) {
+            return Result<FactoredSafetyPolicy>::failure(std::move(configured).error());
+        }
         return Result<FactoredSafetyPolicy>::success(std::move(policy));
     }
 
@@ -163,8 +163,17 @@ public:
     }
 
     /**
+     * @brief Evaluates independent room commands using the configured kernel.
+     * @pre window contains output.size() + 2 valid cell digits, including the
+     *      left and right neighbours. Output storage is disjoint from window.
+     */
+    void evaluate_window_unchecked(std::span<const CellDigit> window,
+                                   std::span<HeaterDigit> output) const noexcept;
+
+    /**
      * @brief Replaces the ring's cell digits with its minimum safe heater digits.
-     * Checks the entire input before writing. Requires no scratch allocation.
+     * Checks the entire input before writing. The serial table uses only
+     * scalar temporaries. The other execution modes use a fixed-size tile.
      */
     [[nodiscard]]
     Result<void> evaluate_cells_in_place(std::span<CellDigit> cells) const {
@@ -178,6 +187,10 @@ public:
             return Result<void>::failure({
                 ErrorCode::invalid_argument, operation, "A thermal cell digit must be in [0, 9]."
             });
+        }
+        if (!serial_table()) {
+            evaluate_tiled_in_place(cells);
+            return Result<void>::success();
         }
         const CellDigit first = cells.front();
         CellDigit left = cells.back();
@@ -222,6 +235,10 @@ public:
             }
             cells[i] = temperature_cell(temperature);
         }
+        if (!serial_table()) {
+            evaluate_tiled_levels(cells, heaters);
+            return Result<bool>::success(true);
+        }
         for (std::size_t i = 0; i < rooms_; ++i) {
             const auto digit = minimum_heater_digit(cells[i == 0 ? rooms_ - 1 : i - 1],
                 cells[i], cells[i + 1 == rooms_ ? 0 : i + 1]);
@@ -233,9 +250,18 @@ public:
 private:
     explicit FactoredSafetyPolicy(std::size_t rooms) noexcept : rooms_(rooms) {}
 
+    Result<void> configure_stencil(StencilExecution execution);
+    bool serial_table() const noexcept {
+        return execution_.kernel == StencilKernel::table && execution_.workers == 1;
+    }
+    void evaluate_tiled_in_place(std::span<CellDigit> cells) const noexcept;
+    void evaluate_tiled_levels(std::span<const CellDigit> cells, VectorView heaters) const noexcept;
+
     std::size_t rooms_;
-    std::array<std::array<std::uint8_t, cells_per_room>, neighbour_sums> allowed_;
+    LocalHeaterMasks allowed_;
     unsigned common_ = (1u << heater_levels.size()) - 1u;
+    StencilExecution execution_;
+    HeaterThreshold threshold_{};
 };
 
 } // namespace symbolic::thermal

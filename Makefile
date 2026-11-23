@@ -74,6 +74,8 @@ $(LIBRARY): $(LIB_OBJECTS)
 ifeq ($(OPENMP),1)
 $(OBJ_DIR)/src/sets/packed_word_simd.o: private SIMD_KERNEL_FLAGS := -ftree-loop-vectorize
 endif
+# SIMD-only directives work in the default build without an OpenMP thread runtime.
+$(OBJ_DIR)/apps/thermal/stencil_simd.o: private SIMD_KERNEL_FLAGS := -fopenmp-simd -ftree-loop-vectorize
 
 $(OBJ_DIR)/%.o: %.cpp Makefile
 	mkdir -p $(@D)
@@ -89,9 +91,10 @@ endef
 
 $(foreach app,$(APPS),$(eval $(call APP_RULE,$(app))))
 
+$(BIN_DIR)/checks/integration/thermal_factored_check: $(addprefix $(OBJ_DIR)/apps/thermal/,stencil.o stencil_simd.o)
 $(CHECK_EXECUTABLES): $(BIN_DIR)/checks/%: $(OBJ_DIR)/tests/%.o $(LIBRARY)
 	mkdir -p $(@D)
-	$(CXX) $(CXXFLAGS) $(PERFORMANCE_FLAGS) $(OPENMP_FLAGS) $(THREAD_FLAGS) $(LDFLAGS) $^ $(LDLIBS) -o $@
+	$(CXX) $(CXXFLAGS) $(PERFORMANCE_FLAGS) $(OPENMP_FLAGS) $(THREAD_FLAGS) $(LDFLAGS) $(filter-out $(LIBRARY),$^) $(LIBRARY) $(LDLIBS) -o $@
 
 -include $(LIB_OBJECTS:.o=.d) $(APP_OBJECTS:.o=.d) $(CHECK_OBJECTS:.o=.d)
 

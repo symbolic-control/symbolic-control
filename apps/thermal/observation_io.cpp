@@ -188,25 +188,25 @@ void write_factored_heaters(const DigitFiles& files, const FactoredSafetyPolicy&
     PendingHeaterFile output(files);
     output.put(0); // Room zero also depends on the last room.
 
-    std::array<CellDigit, block_size> buffer;
-    CellDigit left = first[0], own = first[1];
+    std::array<CellDigit, stencil_block_rooms + 2> window;
+    std::array<HeaterDigit, stencil_block_rooms> heaters;
+    window[0] = first[0];
+    window[1] = first[1];
     std::size_t remaining = policy.room_count() - first.size();
     while (remaining != 0) {
-        auto block = std::span(buffer).first(std::min(remaining, buffer.size()));
-        read_digits(input, block);
-        for (auto& entry : block) {
-            const CellDigit right = entry;
-            entry = policy.minimum_heater_digit(left, own, right);
-            left = own;
-            own = right;
-        }
-        output.write(block);
-        remaining -= block.size();
+        const auto count = std::min(remaining, heaters.size());
+        read_digits(input, std::span(window).subspan(2, count));
+        const auto commands = std::span(heaters).first(count);
+        policy.evaluate_window_unchecked(std::span(window).first(count + 2), commands);
+        output.write(commands);
+        window[0] = window[count];
+        window[1] = window[count + 1];
+        remaining -= count;
     }
     require_end(input);
-    output.put(policy.minimum_heater_digit(left, own, first[0]));
+    output.put(policy.minimum_heater_digit(window[0], window[1], first[0]));
     output.rewind_to_first_room();
-    output.put(policy.minimum_heater_digit(own, first[0], first[1]));
+    output.put(policy.minimum_heater_digit(window[1], first[0], first[1]));
     output.publish();
 }
 
