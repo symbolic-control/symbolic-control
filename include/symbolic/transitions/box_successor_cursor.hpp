@@ -217,6 +217,17 @@ public:
         Workspace& workspace) const;
 
     /**
+     * @brief Tests a compact box directly against the full ordinary grid.
+     * Performs start()'s provider and range checks. A true result requires
+     * a nonempty range on every axis and the absence of the outside state.
+     * Replaces any active traversal. Call start() before resuming cursor iteration.
+     */
+    [[nodiscard]] Result<bool> nonempty_within_ordinary_grid(
+        StateId state, CommandId command, Workspace& workspace) const {
+        return prepare_query<false>(state, command, workspace);
+    }
+
+    /**
      * @brief Returns the next successor or successful exhaustion.
      *
      * @return An engaged optional containing a successor, an empty
@@ -262,6 +273,9 @@ public:
         Workspace& workspace) const;
 
 private:
+    template<bool BeginTraversal>
+    Result<bool> prepare_query(StateId state, CommandId command, Workspace& workspace) const;
+
     template<bool WholeRun>
     using Step = std::conditional_t<WholeRun, SuccessorRange, StateId>;
 

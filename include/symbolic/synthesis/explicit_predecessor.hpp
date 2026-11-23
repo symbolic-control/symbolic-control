@@ -43,10 +43,11 @@ struct PredecessorExecution {
     PredecessorBackend backend = PredecessorBackend::cpp_threads;
     ParallelWitnessStorage witness_storage = ParallelWitnessStorage::per_pass;
     CandidatePartition candidate_partition = CandidatePartition::equal_words;
+    bool full_grid_shortcut = false; ///< Use exact compact queries when the target is all ordinary states.
 };
 
 /**
- * @brief Computes predecessors and command witnesses by successor traversal.
+ * @brief Computes predecessors and command witnesses from symbolic successors.
  *
  * @tparam Transitions A provider satisfying SuccessorProvider.
  *
@@ -188,6 +189,9 @@ public:
      * scan, including scans by the C++ thread backend.
      * Active candidate partitioning uses at most one worker per nonempty
      * candidate word and applies to both backends.
+     * With full_grid_shortcut, providers satisfying OrdinaryGridSubsetProvider
+     * can answer containment without expanding successors. Target recognition
+     * scans at most the packed target once per compute() or standalone find().
      *
      * @pre Dependencies support concurrent queries for limits above one.
      */
@@ -246,7 +250,9 @@ public:
      * @return The smallest satisfying CommandId, an empty witness if
      *         no command satisfies the condition, or an Error.
      *
-     * For each command in increasing identifier order:
+     * Commands are checked in increasing identifier order. With the full-grid
+     * shortcut active, a certified nonempty ordinary post accepts the command.
+     * The traversal path applies the same predicate as follows:
      * - Start a fresh successor traversal.
      * - Track whether at least one successor has been observed.
      * - Reject the command immediately upon finding a successor
@@ -386,6 +392,12 @@ public:
         OnWitness&& on_witness) const;
 
 private:
+    struct TargetView {
+        std::span<const Set::Word> words;
+        bool full_ordinary_grid;
+    };
+    [[nodiscard]] TargetView describe_target(const Set& target) const noexcept;
+
     template<bool PruneCommands, class OnWitness>
     Result<void> compute_with_witnesses_impl(
         const Set& target,
@@ -397,7 +409,7 @@ private:
     [[nodiscard]]
     Result<CommandWitness> find_validated(
         StateId state,
-        std::span<const Set::Word> target_words,
+        const TargetView& target,
         std::uint64_t state_count,
         std::uint64_t command_count,
         typename Transitions::Workspace& workspace,
@@ -405,7 +417,7 @@ private:
 
     template<bool BatchOutput, bool PruneCommands, class OnWitness>
     Result<void> scan_words(
-        std::span<const Set::Word> target_words,
+        const TargetView& target,
         std::span<const Set::Word> candidate_words,
         Set& output,
         std::size_t begin,
@@ -416,7 +428,7 @@ private:
 
     template<bool PruneCommands, class OnWitness>
     Result<void> compute_batch(
-        const Set& target,
+        const TargetView& target,
         const Set& candidates,
         Set& output,
         Workspace& workspace,

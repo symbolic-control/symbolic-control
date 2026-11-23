@@ -278,6 +278,43 @@ struct CountingEnclosure {
     }
 };
 
+void check_compact_grid_query() {
+    const auto grid = value(UniformGrid::create(std::array{
+        GridAxis{0, 32, 32, true}, GridAxis{0, 32, 32, false}
+    }));
+    constexpr std::array<Real, 3> levels{0.5, 31.5, 32.5};
+    const auto commands = value(CartesianCommandSet::create(std::array{ConstVectorView{levels}}));
+    const CountingEnclosure model;
+    constexpr std::array<Real, 1> low{0}, high{1};
+    const auto transitions = value(OnDemandTransitions<CountingEnclosure>::create(
+        grid, commands, model, {low, high}));
+    const BoxSuccessorCursor cursor(transitions);
+    auto workspace = value(cursor.make_workspace());
+    for (const auto state : {outside_state, StateId{1}, StateId{1024}}) {
+        for (std::uint64_t id = 1; id <= levels.size(); ++id) {
+            const CommandId command{id};
+            value(cursor.start(state, command, workspace));
+            bool ordinary = false, outside = false;
+            while (auto range = value(cursor.next_range(workspace))) {
+                outside |= range->first == outside_state;
+                ordinary |= range->last.value > 0;
+            }
+            check(value(cursor.nonempty_within_ordinary_grid(state, command, workspace)) == (ordinary && !outside),
+                  "Compact containment disagrees on wrapped, mixed or outside-only successors.");
+            check(!cursor.next(workspace), "Compact query left a traversable cursor.");
+        }
+    }
+    const BoxSuccessorCursor other(transitions);
+    value(cursor.start({1}, {1}, workspace));
+    check(!other.nonempty_within_ordinary_grid({1}, {1}, workspace) && value(cursor.next(workspace)).has_value(),
+          "Foreign workspace changed a live cursor.");
+    check(!cursor.nonempty_within_ordinary_grid({1}, {0}, workspace) && !cursor.next(workspace),
+          "Invalid command did not invalidate a compatible workspace.");
+    model.fail_next = true;
+    const auto failed = cursor.nonempty_within_ordinary_grid({1}, {1}, workspace);
+    check(!failed && failed.error().code == ErrorCode::backend_failure, "Compact query hid enclosure failure.");
+}
+
 void check_transition_cache() {
     const auto grid = value(UniformGrid::create(std::array{
         GridAxis{0, 32, 32, true}, GridAxis{0, 32, 32, false}
@@ -412,6 +449,7 @@ int main() {
     try {
         check_affine_enclosures();
         check_transition_cache();
+        check_compact_grid_query();
         check_zero_contributions();
         check_outward_steps();
         check_box_mapper();

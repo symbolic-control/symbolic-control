@@ -263,6 +263,19 @@ ExplicitPredecessor<Transitions>::make_workspace() const
 }
 
 template<SuccessorProvider Transitions>
+auto ExplicitPredecessor<Transitions>::describe_target(const Set& target) const noexcept -> TargetView
+{
+    TargetView view{target.words(), false};
+    if constexpr (OrdinaryGridSubsetProvider<Transitions>) {
+        const auto last = ordinary_state_count();
+        if (execution_.full_grid_shortcut && last != 0 && (view.words.front() & 1u) == 0) {
+            view.full_ordinary_grid = detail::contains_successor_range(view.words, {StateId{1}, StateId{last}});
+        }
+    }
+    return view;
+}
+
+template<SuccessorProvider Transitions>
 Result<CommandWitness> ExplicitPredecessor<Transitions>::find(
     StateId state,
     const Set& target,
@@ -294,48 +307,59 @@ Result<CommandWitness> ExplicitPredecessor<Transitions>::find(
     }
 
     return find_validated(
-        state, target.words(), state_count, command_count(),
+        state, describe_target(target), state_count, command_count(),
         workspace.transition_workspace_);
 }
 
 template<SuccessorProvider Transitions>
 Result<CommandWitness> ExplicitPredecessor<Transitions>::find_validated(
     StateId state,
-    std::span<const Set::Word> target_words,
+    const TargetView& target,
     std::uint64_t state_count,
     std::uint64_t count,
     typename Transitions::Workspace& workspace,
     std::uint64_t first_command) const
 {
-    const auto failure = [state](Error error, CommandId command) {
-        error.message += " [ExplicitPredecessor::find: state "
-            + std::to_string(state.value)
-            + ", command "
-            + std::to_string(command.value)
-            + "]";
-
-        return Result<CommandWitness>::failure(std::move(error));
+    const auto first_witness = [&](auto accepts) -> Result<CommandWitness> {
+        for (std::uint64_t id = first_command; ; ++id) {
+            const CommandId command{id};
+            auto accepted = accepts(command);
+            if (!accepted) {
+                auto error = std::move(accepted).error();
+                error.message += " [ExplicitPredecessor::find: state " + std::to_string(state.value)
+                    + ", command " + std::to_string(id) + "]";
+                return Result<CommandWitness>::failure(std::move(error));
+            }
+            if (accepted.value()) {
+                return Result<CommandWitness>::success(CommandWitness{command});
+            }
+            if (id == count) {
+                break; // Also terminates at UINT64_MAX.
+            }
+        }
+        return Result<CommandWitness>::success(CommandWitness{});
     };
-
-    // create() establishes a positive count.
-    // Break before incrementing the final command to avoid overflow.
-    for (std::uint64_t id = first_command; ; ++id) {
-        const CommandId command{id};
-
+    if constexpr (OrdinaryGridSubsetProvider<Transitions>) {
+        if (target.full_ordinary_grid) {
+            return first_witness([&](CommandId command) {
+                return transitions_->nonempty_within_ordinary_grid(state, command, workspace);
+            });
+        }
+    }
+    return first_witness([&](CommandId command) -> Result<bool> {
         auto started = transitions_->start(state, command, workspace);
 
         if (!started) {
-            return failure(std::move(started).error(), command);
+            return Result<bool>::failure(std::move(started).error());
         }
 
         bool saw_successor = false;
-        bool all_in_target = true;
 
         while (true) {
             if constexpr (RangeSuccessorProvider<Transitions>) {
                 auto next = transitions_->next_range(workspace);
                 if (!next) {
-                    return failure(std::move(next).error(), command);
+                    return Result<bool>::failure(std::move(next).error());
                 }
                 if (!next.value()) {
                     break;
@@ -343,59 +367,46 @@ Result<CommandWitness> ExplicitPredecessor<Transitions>::find_validated(
                 const SuccessorRange range = *next.value();
                 if (range.first.value > range.last.value ||
                     range.last.value > state_count) {
-                    return failure(Error{
+                    return Result<bool>::failure({
                         ErrorCode::internal_invariant_violation,
                         "ExplicitPredecessor::find",
                         "The transition provider returned invalid successor range ["
                             + std::to_string(range.first.value) + ", "
                             + std::to_string(range.last.value) + "]."
-                    }, command);
+                    });
                 }
                 saw_successor = true;
-                if (!detail::contains_successor_range(target_words, range)) {
-                    all_in_target = false;
-                    break;
+                if (!detail::contains_successor_range(target.words, range)) {
+                    return Result<bool>::success(false);
                 }
             } else {
                 auto next = transitions_->next(workspace);
                 if (!next) {
-                    return failure(std::move(next).error(), command);
+                    return Result<bool>::failure(std::move(next).error());
                 }
                 if (!next.value()) {
                     break;
                 }
                 const StateId successor = *next.value();
                 if (successor.value > state_count) {
-                    return failure(Error{
+                    return Result<bool>::failure({
                         ErrorCode::internal_invariant_violation,
                         "ExplicitPredecessor::find",
                         "The transition provider returned out-of-range successor "
                             + std::to_string(successor.value) + "."
-                    }, command);
+                    });
                 }
                 saw_successor = true;
                 const auto index = static_cast<std::size_t>(successor.value / 64u);
                 const auto mask = Set::Word{1} << (successor.value % 64u);
-                if ((target_words[index] & mask) == 0) {
-                    all_in_target = false;
-                    break;
+                if ((target.words[index] & mask) == 0) {
+                    return Result<bool>::success(false);
                 }
             }
         }
 
-        // Accept only after successful exhaustion of a nonempty traversal.
-        if (saw_successor && all_in_target) {
-            return Result<CommandWitness>::success(
-                CommandWitness{command});
-        }
-
-        if (id == count) {
-            break;
-        }
-    }
-
-    // Successful negative result: no command satisfies the condition.
-    return Result<CommandWitness>::success(CommandWitness{});
+        return Result<bool>::success(saw_successor);
+    });
 }
 
 template<SuccessorProvider Transitions>
@@ -501,6 +512,7 @@ Result<void> ExplicitPredecessor<Transitions>::compute_with_witnesses_impl(
         hints = &*workspace.command_hints_;
     }
 
+    const auto target_view = describe_target(target);
     constexpr bool batch_output =
         detail::witness_ignores_output<std::remove_cvref_t<OnWitness>>;
     if constexpr (batch_output) {
@@ -508,7 +520,7 @@ Result<void> ExplicitPredecessor<Transitions>::compute_with_witnesses_impl(
             execution_.worker_count, workspace.additional_workspaces_.size() + 1);
         if (workers > 1) {
             return compute_batch<PruneCommands>(
-                target, candidates, output, workspace, workers, hints, on_witness);
+                target_view, candidates, output, workspace, workers, hints, on_witness);
         }
     } else {
         output.clear();
@@ -516,14 +528,14 @@ Result<void> ExplicitPredecessor<Transitions>::compute_with_witnesses_impl(
 
     workspace.last_worker_count_ = 1;
     return scan_words<batch_output, PruneCommands>(
-        target.words(), candidates.words(), output, 0, candidates.words().size(),
+        target_view, candidates.words(), output, 0, candidates.words().size(),
         workspace.transition_workspace_, hints, on_witness);
 }
 
 template<SuccessorProvider Transitions>
 template<bool BatchOutput, bool PruneCommands, class OnWitness>
 Result<void> ExplicitPredecessor<Transitions>::scan_words(
-    std::span<const Set::Word> target_words,
+    const TargetView& target,
     std::span<const Set::Word> candidate_words,
     Set& output,
     std::size_t begin,
@@ -553,7 +565,7 @@ Result<void> ExplicitPredecessor<Transitions>::scan_words(
                     static_cast<std::size_t>(state.value)).value);
             }
             auto witness = find_validated(
-                state, target_words, state_count, count, workspace, first_command);
+                state, target, state_count, count, workspace, first_command);
 
             if (!witness) {
                 return detail::predecessor_candidate_error(std::move(witness).error(), state);
@@ -589,7 +601,7 @@ Result<void> ExplicitPredecessor<Transitions>::scan_words(
 template<SuccessorProvider Transitions>
 template<bool PruneCommands, class OnWitness>
 Result<void> ExplicitPredecessor<Transitions>::compute_batch(
-    const Set& target,
+    const TargetView& target,
     const Set& candidates,
     Set& output,
     Workspace& workspace,
@@ -597,7 +609,6 @@ Result<void> ExplicitPredecessor<Transitions>::compute_batch(
     detail::DenseCommandTable* hints,
     OnWitness& on_witness) const
 {
-    const auto target_words = target.words();
     const auto candidate_words = candidates.words();
     detail::ActiveCandidateCounts remaining;
     if (execution_.candidate_partition == CandidatePartition::active_candidates) {
@@ -614,7 +625,7 @@ Result<void> ExplicitPredecessor<Transitions>::compute_batch(
     if (worker_count <= 1) {
         workspace.last_worker_count_ = 1;
         return scan_words<true, PruneCommands>(
-            target_words, candidate_words, output, 0, candidate_words.size(),
+            target, candidate_words, output, 0, candidate_words.size(),
             workspace.transition_workspace_, hints, on_witness);
     }
 
@@ -678,7 +689,7 @@ Result<void> ExplicitPredecessor<Transitions>::compute_batch(
                 // The word ranges give each worker disjoint states in the hint table.
                 const auto scan = [&](auto collect) {
                     return scan_words<true, PruneCommands>(
-                        target_words, candidate_words, output, chunk.begin,
+                        target, candidate_words, output, chunk.begin,
                         chunk.end, local, hints, collect);
                 };
                 auto result = [&] {

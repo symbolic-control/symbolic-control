@@ -50,6 +50,7 @@ struct Options {
     Solver solver = Solver::generic;
     bool observe = false;
     bool baseline_text_io = false;
+    bool full_grid_shortcut = false;
     std::optional<DigitFiles> digit_files;
     std::optional<std::filesystem::path> broadcast_cells;
     std::optional<NamedStencil> stencil;
@@ -61,7 +62,7 @@ void usage(std::ostream& output) {
     output << "Usage: thermal --rooms N [--solver generic|factored|common-heater] [--threads T]\n"
               "       [--observe [--baseline-text-io] | --observe-digits CELLS.bin HEATERS.bin\n"
               "        | --observe-cells CELLS.bin (common-heater broadcast)]\n"
-              "       [--stencil table|threshold|simd]\n";
+              "       [--stencil table|threshold|simd] [--full-grid-pre (generic solver)]\n";
 }
 
 std::size_t positive_integer(std::string_view argument) {
@@ -78,6 +79,10 @@ Options parse(int argc, char** argv) {
     Options options;
     for (int arg = 1; arg < argc; ++arg) {
         const std::string_view name(argv[arg]);
+        if (name == "--full-grid-pre") {
+            options.full_grid_shortcut = true;
+            continue;
+        }
         if (name == "--observe") {
             options.observe = true;
             continue;
@@ -140,6 +145,9 @@ Options parse(int argc, char** argv) {
     }
     if (options.rooms < minimum_rooms) {
         throw std::invalid_argument("Use --rooms with at least three rooms.");
+    }
+    if (options.full_grid_shortcut && options.solver != Solver::generic) {
+        throw std::invalid_argument("--full-grid-pre requires the generic predecessor.");
     }
     if (options.solver == Solver::generic && options.rooms > max_flat_rooms) {
         throw std::invalid_argument("The grid exceeds 64-bit state IDs. Use --solver factored.");
@@ -207,7 +215,8 @@ void run_generic(const Options& options, ConstVectorView observation) {
     const PredecessorExecution execution{
         .worker_count = options.threads,
         .backend = use_openmp ? PredecessorBackend::openmp : PredecessorBackend::cpp_threads,
-        .witness_storage = ParallelWitnessStorage::compact_reuse
+        .witness_storage = ParallelWitnessStorage::compact_reuse,
+        .full_grid_shortcut = options.full_grid_shortcut
     };
     const auto predecessor = checked(ExplicitPredecessor<decltype(cursor)>::create(
         cursor, safe, execution));
@@ -222,6 +231,7 @@ void run_generic(const Options& options, ConstVectorView observation) {
     }
     report_times(options, "generic", use_openmp ? "openmp" : "cpp_threads",
                  start, abstracted, synthesized);
+    std::cout << "full_grid_pre=" << (options.full_grid_shortcut ? "on" : "off") << '\n';
     std::cout << "ordinary_states=" << grid.cell_count() << '\n'
               << "winning_states=" << winning_states << '\n'
               << "winning_percent=" << 100.0L * winning_states / grid.cell_count() << '\n';

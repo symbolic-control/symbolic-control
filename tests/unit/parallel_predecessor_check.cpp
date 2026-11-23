@@ -303,6 +303,90 @@ struct CountingCursor {
     }
 };
 
+struct GridQueryCursor {
+    using Workspace = std::optional<StateId>;
+    std::uint64_t states;
+    bool fail = false;
+    mutable std::atomic<unsigned> summaries{0}, steps{0};
+    std::uint64_t ordinary_state_count() const noexcept { return states; }
+    std::uint64_t command_count() const noexcept { return 3; }
+    Result<Workspace> make_workspace() const { return Result<Workspace>::success(std::nullopt); }
+    Result<void> start(StateId state, CommandId command, Workspace& work) const {
+        if (fail) {
+            return Result<void>::failure({ErrorCode::backend_failure, "GridQueryCursor", "Injected failure."});
+        }
+        work = state;
+        if (command.value == 1 && state.value % 3 == 1) {
+            work = outside_state;
+        } else if (command.value == 1 && state.value % 3 == 2) {
+            work.reset();
+        }
+        return Result<void>::success();
+    }
+    Result<Workspace> next(Workspace& work) const {
+        steps.fetch_add(1, std::memory_order_relaxed);
+        return Result<Workspace>::success(std::exchange(work, std::nullopt));
+    }
+    Result<bool> nonempty_within_ordinary_grid(StateId state, CommandId command, Workspace& work) const {
+        summaries.fetch_add(1, std::memory_order_relaxed);
+        auto result = start(state, command, work);
+        if (!result) {
+            return Result<bool>::failure(std::move(result).error());
+        }
+        return Result<bool>::success(work && *work != outside_state);
+    }
+};
+
+void check_full_grid_targets() {
+    for (std::uint64_t count : {0, 1, 63, 64, 65, 127, 128, 129, 260}) {
+        GridQueryCursor cursor{count};
+        auto target = value(PackedStateSet::create(count));
+        target.fill();
+        const auto candidates = target;
+        value(target.set(outside_state, false));
+        auto output = value(target.make_empty());
+        using Pre = ExplicitPredecessor<GridQueryCursor>;
+        const auto predecessor = value(Pre::create(cursor, target, {.worker_count = 3, .full_grid_shortcut = true}));
+        auto workspace = value(predecessor.make_workspace());
+        value(predecessor.compute(target, candidates, output, workspace));
+        check(value(target.equals(output)), "Full ordinary target lost or added a state.");
+        if (count == 0) {
+            check(cursor.summaries == 0, "Empty ordinary universe took the shortcut.");
+            continue;
+        }
+        check(cursor.summaries > 0 && cursor.steps == 0, "A full-grid scan enumerated successors.");
+        for (std::uint64_t id = 1; id <= count; ++id) {
+            const auto witness = value(predecessor.find({id}, target, workspace));
+            check(witness && witness->value == (id % 3 == 0 ? 1u : 2u),
+                  "Bulk query changed the least command or accepted an empty post.");
+        }
+        const unsigned full_calls = cursor.summaries;
+        value(target.set(StateId{count}, false));
+        value(predecessor.compute(target, candidates, output, workspace));
+        check(value(output.equals(target)) && cursor.steps > 0 && cursor.summaries == full_calls,
+              "A hole in the last word used a stale full-grid classification.");
+        target.fill();
+        check(value(predecessor.find(outside_state, target, workspace)) == CommandWitness{CommandId{1}} &&
+              cursor.summaries == full_calls, "A target including state zero used the shortcut.");
+        value(target.set(outside_state, false));
+        cursor.fail = true;
+        auto failed = predecessor.find({1}, target, workspace);
+        check(!failed && failed.error().code == ErrorCode::backend_failure &&
+              failed.error().message.find("state 1, command 1") != std::string::npos,
+              "Bulk provider error lost its code or command context.");
+    }
+
+    const RangeCursor ranged{{std::fegetround()}};
+    auto target = value(PackedStateSet::create(ranged.ordinary_state_count()));
+    target.fill();
+    value(target.set(outside_state, false));
+    const auto predecessor = value(ExplicitPredecessor<RangeCursor>::create(
+        ranged, target, {.full_grid_shortcut = true}));
+    auto workspace = value(predecessor.make_workspace());
+    check(value(predecessor.find({2}, target, workspace)) == CommandWitness{CommandId{2}} &&
+          ranged.range_queries.load() > 0, "A range-only provider lost its traversal fallback.");
+}
+
 void check_candidate_partition() {
     const CountingCursor cursor;
     auto target = value(PackedStateSet::create(cursor.ordinary_state_count()));
@@ -422,6 +506,7 @@ int main() {
             }
         }
         check_candidate_partition();
+        check_full_grid_targets();
         check_wide_witnesses();
         if (!openmp_available()) {
             const RangeCursor cursor{{FE_TONEAREST}};

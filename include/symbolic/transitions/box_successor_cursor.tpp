@@ -123,14 +123,29 @@ Result<void> BoxSuccessorCursor<EnclosureProvider>::start(
     CommandId command,
     Workspace& workspace) const
 {
+    auto result = prepare_query<true>(state, command, workspace);
+    if (!result) {
+        return Result<void>::failure(std::move(result).error());
+    }
+    return Result<void>::success();
+}
+
+template<BoxEnclosureProvider EnclosureProvider>
+    requires std::move_constructible<typename EnclosureProvider::Workspace>
+template<bool BeginTraversal>
+Result<bool> BoxSuccessorCursor<EnclosureProvider>::prepare_query(
+    StateId state, CommandId command, Workspace& workspace) const
+{
+    constexpr auto operation = BeginTraversal ? "BoxSuccessorCursor::start"
+                                               : "BoxSuccessorCursor::nonempty_within_ordinary_grid";
     const UniformGrid& grid = transitions_->grid();
     const std::size_t dimension = grid.dimension();
 
     // A moved-from workspace keeps its owner pointer but loses its buffers.
     if (workspace.owner_ != this || workspace.coordinates_.size() != dimension) {
-        return Result<void>::failure({
+        return Result<bool>::failure({
             ErrorCode::incompatible_configuration,
-            "BoxSuccessorCursor::start",
+            operation,
             "The workspace is moved-from or belongs to another cursor."
         });
     }
@@ -145,15 +160,15 @@ Result<void> BoxSuccessorCursor<EnclosureProvider>::start(
         workspace.transition_workspace_);
 
     if (!successors) {
-        return Result<void>::failure(std::move(successors).error());
+        return Result<bool>::failure(std::move(successors).error());
     }
 
     const BoxSuccessorsView& view = successors.value();
 
-    const auto malformed_ranges = [] {
-        return Result<void>::failure({
+    const auto malformed_ranges = [operation] {
+        return Result<bool>::failure({
             ErrorCode::internal_invariant_violation,
-            "BoxSuccessorCursor::start",
+            operation,
             "The transition provider returned malformed axis ranges."
         });
     };
@@ -172,27 +187,30 @@ Result<void> BoxSuccessorCursor<EnclosureProvider>::start(
         }
 
         ordinary = ordinary && axis.count != 0;
-        const CellIndex coordinate = axis.count == 0 ? 0 : axis.intervals[0].first;
-        workspace.coordinates_[i] = coordinate;
-        workspace.interval_indices_[i] = 0;
-        first.value += static_cast<std::uint64_t>(coordinate) * workspace.strides_[i];
+        if constexpr (BeginTraversal) {
+            const CellIndex coordinate = axis.count == 0 ? 0 : axis.intervals[0].first;
+            workspace.coordinates_[i] = coordinate;
+            workspace.interval_indices_[i] = 0;
+            first.value += static_cast<std::uint64_t>(coordinate) * workspace.strides_[i];
+        }
     }
 
     if (!ordinary && !view.includes_outside) {
-        return Result<void>::failure({
+        return Result<bool>::failure({
             ErrorCode::internal_invariant_violation,
-            "BoxSuccessorCursor::start",
+            operation,
             "The transition provider returned an empty successor set."
         });
     }
 
-    workspace.axes_ = view.axes;
-    workspace.next_state_ = first;
-    workspace.outside_pending_ = view.includes_outside;
-    workspace.ordinary_pending_ = ordinary;
-    workspace.query_valid_ = true;
-
-    return Result<void>::success();
+    if constexpr (BeginTraversal) {
+        workspace.axes_ = view.axes;
+        workspace.next_state_ = first;
+        workspace.outside_pending_ = view.includes_outside;
+        workspace.ordinary_pending_ = ordinary;
+        workspace.query_valid_ = true;
+    }
+    return Result<bool>::success(ordinary && !view.includes_outside);
 }
 
 template<BoxEnclosureProvider EnclosureProvider>

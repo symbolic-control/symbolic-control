@@ -85,4 +85,10 @@ reject "$thermal" --rooms 4 --solver common-heater --observe-digits "$tmp/cells"
 cmp "$tmp/common" "$tmp/heaters"
 "$thermal" --rooms 1000000000 --solver common-heater > "$tmp/log"
 grep -qx 'winning_states=10\^1000000000' "$tmp/log"
+"$thermal" --rooms 3 --solver generic --full-grid-pre --observe < "$tmp/temperatures" > "$tmp/log"
+grep -qx 'full_grid_pre=on' "$tmp/log"
+grep -qx 'winning_states=1000' "$tmp/log"
+grep -qx 'heaters=0 0 0.3' "$tmp/log"
+reject "$thermal" --rooms 3 --solver factored --full-grid-pre
+reject "$thermal" --rooms 3 --solver common-heater --full-grid-pre
 echo 'Thermal observation CLI checks passed'

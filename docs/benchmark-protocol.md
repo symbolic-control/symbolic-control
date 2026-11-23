@@ -260,3 +260,28 @@ validate one entry per room and report `broadcast_digit` and `repeat` for a
 winning observation. `--observe-digits INPUT OUTPUT` also writes one digit per
 room to a binary file. Validation and expanded output take linear time with
 bounded working memory. Measure these separately from certificate construction.
+
+#### Full-grid predecessor
+
+Use `--full-grid-pre` with the generic thermal solver, or set
+`PredecessorExecution::full_grid_shortcut = true`. The default is off.
+When the target contains every ordinary state and excludes the outside state,
+a box cursor accepts a command exactly when every axis has an ordinary
+successor and the enclosure excludes the outside state. The cursor validates
+the same transition and reports provider errors. This avoids enumerating a
+Cartesian product while preserving the first winning command. Other targets
+and providers without the compact query use the existing traversal.
+
+Target recognition reads at most one packed word per 64 states, once per
+batch or per standalone `find()`. The box containment check takes linear
+work in the number of axes after the enclosure and its grid ranges are
+available. It needs no extra storage proportional to the number of states.
+The generic solver still stores the domain and selected commands explicitly.
+
+```sh
+build/bin/thermal --rooms 5 --solver generic
+build/bin/thermal --rooms 5 --solver generic --full-grid-pre
+```
+
+Compare `synthesis_seconds` with the same room and worker counts. Short
+successor ranges and early rejections can give either mode a smaller time.

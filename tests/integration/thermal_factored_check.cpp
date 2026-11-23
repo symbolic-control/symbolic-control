@@ -87,6 +87,13 @@ void check_thermal_ablation() {
     auto builder = checked(DensePolicyBuilder::create(safe, commands.command_count()));
     const auto generic = checked(synthesize_safety_controller(
         predecessor, safe, std::move(builder), SafetyWitnessStorage::reuse_builder));
+    const auto grid_pre = checked(ExplicitPredecessor<decltype(cursor)>::create(
+        cursor, safe, {.worker_count = 3, .full_grid_shortcut = true}));
+    auto grid_builder = checked(DensePolicyBuilder::create(safe, commands.command_count()));
+    const auto compact = checked(synthesize_safety_controller(
+        grid_pre, safe, std::move(grid_builder), SafetyWitnessStorage::reuse_builder));
+    check(checked(compact.winning_domain().equals(generic.winning_domain())),
+          "Full-grid containment changed the maximal safety domain.");
     const auto local = checked(FactoredSafetyPolicy::synthesize(rooms, factored));
     const auto simd = checked(FactoredSafetyPolicy::synthesize(rooms, factored, {StencilKernel::simd, 1}));
     check(checked(generic.winning_domain().equals(safe)), "The winning domain lost a cell.");
@@ -116,6 +123,9 @@ void check_thermal_ablation() {
         }
     };
     for (std::uint64_t state = 1; state <= grid.cell_count(); ++state) {
+        check(std::get<ApplyCommand>(checked(compact.query({state}))).command ==
+              std::get<ApplyCommand>(checked(generic.query({state}))).command,
+              "Full-grid containment changed the selected command.");
         checked(grid.decode({state}, coordinates));
         for (std::size_t i = 0; i < rooms; ++i) {
             observation[i] = minimum_temperature + Real{0.5} * coordinates[i];

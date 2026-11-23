@@ -163,4 +163,19 @@ concept RangeSuccessorProvider =
             -> std::same_as<Result<std::optional<SuccessorRange>>>;
     };
 
+/**
+ * @brief Optional exact query for containment in all ordinary states.
+ *
+ * True iff the successor set is nonempty and every successor is in [1, m].
+ * The provider validates its result and propagates computation errors. A
+ * bulk query may replace an active traversal in the supplied workspace.
+ */
+template<class Provider>
+concept OrdinaryGridSubsetProvider = SuccessorProvider<Provider> &&
+    requires(const Provider& provider, typename Provider::Workspace& workspace,
+             StateId state, CommandId command) {
+        { provider.nonempty_within_ordinary_grid(state, command, workspace) }
+            -> std::same_as<Result<bool>>;
+    };
+
 } // namespace symbolic
