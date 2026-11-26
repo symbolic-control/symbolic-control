@@ -14,7 +14,7 @@ reject() {
 printf '\000\001\011' > "$tmp/cells"
 printf '\000\000\001' > "$tmp/expected"
 printf '17 17.5 22\n' > "$tmp/temperatures"
-for solver in generic factored; do
+for solver in naive generic factored; do
     "$thermal" --rooms 3 --solver "$solver" --observe-digits "$tmp/cells" "$tmp/heaters" > "$tmp/log"
     cmp "$tmp/heaters" "$tmp/expected"
     grep -qx 'decision=apply_command' "$tmp/log"
@@ -28,6 +28,17 @@ for solver in generic factored; do
         printf '16 17 invalid\n' | reject "$thermal" "$@"
     done
 done
+
+"$thermal" --solver naive --rooms 3 > "$tmp/log"
+grep -qx 'state_command_pairs=27000' "$tmp/log"
+grep -qx 'winning_states=1000' "$tmp/log"
+grep -qx 'winning_percent=100' "$tmp/log"
+for phase in abstraction_peak_rss_kib synthesis_peak_rss_kib peak_rss_kib; do
+    grep -Eq "^$phase=([0-9]+|unavailable)$" "$tmp/log"
+done
+reject "$thermal" --solver naive --rooms 2
+reject "$thermal" --solver naive --rooms 3 --threads 2
+reject "$thermal" --solver naive --rooms 3 --full-grid-pre
 
 for stencil in table threshold simd; do
     "$thermal" --rooms 3 --solver factored --stencil "$stencil" --observe < "$tmp/temperatures" > "$tmp/log"

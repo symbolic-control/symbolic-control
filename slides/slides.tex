@@ -8,9 +8,50 @@
 \usepackage{mathtools}
 \usepackage{amsthm}
 \usepackage{mathrsfs, bm}
+\usepackage{tikz}
+\usetikzlibrary{automata}
+\usetikzlibrary{positioning, arrows}
+\usepackage{booktabs}
+\usepackage{multirow}
+
+\usetikzlibrary{arrows.meta}
+
+% Reuse your existing theme's frame-title colour.
+\usebeamercolor{frametitle}
+\colorlet{fwAccent}{frametitle.fg}
+
+\tikzset{
+  fw box/.style={
+    draw=fwAccent!65,
+    fill=white,
+    rounded corners=1pt,
+    line width=0.5pt,
+    align=center,
+    minimum height=0.85cm,
+    inner sep=5pt,
+    font=\small
+  },
+  fw main/.style={
+    fw box,
+    fill=fwAccent!6,
+    text=fwAccent
+  },
+  fw band/.style={
+    draw=gray!30,
+    fill=gray!8,
+    rounded corners=1pt,
+    minimum width=13.1cm,
+    minimum height=1cm
+  },
+  fw arrow/.style={
+    -{Latex[length=1.8mm,width=1.2mm]},
+    draw=black!65,
+    line width=0.55pt
+  }
+}
 
 
-\title{A Scalable Framework for Symbolic Control Theory}
+\title{A Generic, Scalable Framework for Symbolic Control Theory}
 \subtitle{Overcoming the ``Curse of Dimensionality'' for Controller Synthesis subject to Various 
 Specifications}
 \author{Diaa Eddine Zaini, Abdeljalil El Achehab, Ahmed Ennassib, Zaina Aithmadoubrahim}
@@ -28,7 +69,7 @@ Specifications}
 \begin{frame}{Controller Synthesis for a Mobile Robot}{Problem Formalization:}
   \pause
     \begin{columns}
-    \column{0.6\textwidth}
+    \column{0.5\textwidth}
       Concrete transition function: $\bm{x}(t+1) = \bm{x}(t) + \bm{\Lambda}(t)\bm{u}(t)+\bm{w}(t)$
       where $\bm{\Lambda}(t)=\begin{pmatrix}
         \cos\left(x_3(t)\right) & 0\\
@@ -36,13 +77,493 @@ Specifications}
         0 & 1
       \end{pmatrix}$
       \pause
-    \column{0.4\textwidth}
+    \column{0.5\textwidth}
       \begin{itemize}
         \item $\mathbb{X} = [0,10]\times[0,10]\times[-\pi,\pi]$\pause
         \item $\mathbb{U} = \{0.25, 0.5, 0.75, 1\}\times \{-1,-0.6,-0.2,0.2,0.6,1\}$\pause
         \item $\mathbb{W} = [-0.05,0.05]^3$\pause
       \end{itemize}
+
+      \begin{tabular}{lccccc}
+        \toprule
+        Axis & $X_1$ & $X_2$ & $X_3$ & $U_1$ & $U_2$ \\
+        $\#$Subdivs. & $100$ & $100$ & $30$ & $3$ & $5$ \\
+        \bottomrule
+      \end{tabular} 
+
   \end{columns}
+
+  \pause
+  \vspace{1cm}
+  A total of $100\times 100 \times 30 = 300'000$ abstract states 
+  and $3\times 5 = 15$ abstract commands. 
+
+  
+\end{frame}
+
+\begin{frame}{Controller Synthesis for a Mobile Robot}{Problem Formalization:}
+  \begin{columns}
+
+    \pause
+    \column{0.5\textwidth}
+
+  Automaton-based specification:
+
+      \begin{tikzpicture}[
+    ->,
+    node distance=1.5cm,
+    every state/.style={
+        minimum size=10pt, % Default is 2.5em
+        inner sep=1pt,
+        node distance = 1.7cm      % Controls padding between text and circle border
+    }
+]
+        \node[state,initial] (q0) {$a$};
+        \node[state, right=of q0] (q1) {$e$};
+        \node[state, above=of q1] (q2) {$b$};
+        \node[state, below=of q1] (q3) {$c$};
+        \node[state, right=of q1, accepting] (q4) {$d$};
+
+        \draw 
+          (q0) edge node[above]{\footnotesize$4$} (q1)
+          (q0) edge[bend left=30] node[above]{\footnotesize$1$} (q2)
+          (q0) edge[bend right=30] node[below]{\footnotesize$2$} (q3);
+
+        \draw 
+          (q2) edge[bend left=30] node[above]{\footnotesize$3$} (q4)
+          (q2) edge node[right]{\footnotesize$2,4$} (q1);
+        \draw
+          (q3) edge[bend right=30] node[below]{\footnotesize$3$} (q4)
+          (q3) edge node[right]{\footnotesize$1,4$} (q1);
+
+        \draw (q0) edge[loop, out=150, in=120, looseness=8] node[above]{\footnotesize$0,3$} (q0);
+        \draw (q2) edge[loop above, looseness=8] node[above]{\footnotesize$0,1$} (q2);
+        \draw (q3) edge[loop below, looseness=8] node[below]{\footnotesize$0,2$} (q3);
+        \draw (q1) edge[loop right, looseness=8] node[right]{\footnotesize$0,\ldots,4$} (q1);
+      \end{tikzpicture}
+
+      \column{0.5\textwidth}
+    \pause
+
+      Regions definitions:
+
+      \begin{tabular}{l c}
+        \toprule
+        Regions & Definitions \\
+        \midrule
+        $R_1$ & $[4,5] \times [8.5,9.5] \times [-\pi, \pi]$\\
+        $R_2$ & $[8.5,9.5] \times [2,3] \times [-\pi, \pi]$\\
+        $R_3$ & $[2,3] \times [0.5,1.5] \times [-\pi, \pi]$\\
+        $R_4$ & $[3,7] \times [3,7] \times [-\pi, \pi]$\\
+        \bottomrule
+      \end{tabular}
+
+  \end{columns}
+
+\end{frame}
+
+\begin{frame}{Controller Synthesis for a Mobile Robot}{Problem Solution:}
+  \centering
+  \pause
+  \includegraphics[width=0.8\textwidth]{robot-trajectories.png}
+\end{frame}
+
+\begin{frame}{Controller Synthesis for a Mobile Robot}{Problem Solution:}
+  \centering
+  \pause
+  Controller Performance:\\
+  \vspace{1cm}
+  \pause
+  \begin{tabular}{l cc}
+    \toprule
+    & Wall Clock (s) & Peak RSS Memory (MB)\\
+    \midrule
+    Abstraction & $1.882$ & $1052.555$\\
+    Synthesis & $12.439$ & $827.742$\\
+    \midrule 
+    \textbf{Total} & $14.321$ & $1052.555$ \\
+    \midrule 
+    \textbf{$\#$Winning States} & \multicolumn{2}{c}{$216'680$ out of $300'001$ ($\approx 72.22\%$)} \\
+    \bottomrule
+  \end{tabular}
+\end{frame}
+
+\begin{frame}{Controller Synthesis for a Mobile Robot}{Problem Solution:}
+
+  \begin{columns}
+    \column{0.5\textwidth}
+  \pause
+  \includegraphics[width=0.85\textwidth]{download (3).png}
+
+    \column{0.5\textwidth}
+    \pause
+    At each starting point $\left(x_1,x_2\right)\in [0,10]^2$, we
+    sample uniformly thirty values for the angle $x_3\in[-\pi,\pi[$ and 
+    compute whether $\left(x_1,x_2,x_3\right)$ is in the specification domain
+    ($1$ if so and $0$ otherwise). The average over 
+    the samples allows us to obtain the heat map 
+    on the left.
+
+  \end{columns}
+
+\end{frame}
+
+\section{Temperature Regulation Controller Synthesis}
+
+\begin{frame}{Controller Synthesis for Temperature Regulation in a Circular Building}{Problem Formalization:}
+
+  \pause
+  Given $N\geq 3$ rooms, the temperature for room $i\in\{1,\ldots,N\}$ is given by 
+  \[T_{i}(t+1) = T_i(t) + \alpha\left(T_{i+1}(t) + T_{i-1}(t)-2T_i(t)\right) + 
+  \beta\left(T_e-T_i(t)\right) + \gamma\left(T_h - T_i(t)\right)u_i(t),\]
+  with $T_i = T_{i \text{ }\mathrm{mod} \text{ } N}$ for $i\notin\{1,\ldots,N\}$.
+  $\alpha$, $\beta$, $\gamma$, $T_e$ and $T_h$ are constants.\pause
+
+  \vspace{0.5cm}
+  \begin{columns}
+  
+    \column{0.5\textwidth}
+    Problem Formalization:
+    \begin{itemize}
+      \item $\mathbb X = [17,22]^N$
+      \item $\mathbb{U} = \{0, 0.3, 0.6\}$\pause
+    \end{itemize}
+
+  
+    \begin{tabular}{lcc}
+      \toprule
+      Axis & $X_i$ (for all $i$) & $U$ \\
+      $\#$Subdivs.& 10 & $3$ \\
+      \bottomrule
+    \end{tabular} 
+
+    \column{0.5\textwidth}
+    \pause
+    The system is monotone $\implies$ a valid set over-approximation is the 
+    subset $\mathbb{Y}_{\xi,\sigma}=\left[f\left(\underline{\bm x}_{\xi},\bm{u}_{\sigma},\underline{\bm w}\right),f\left(\overline{\bm x}_{\xi},\bm{u}_{\sigma},\overline{\bm w}\right)\right]$.
+  \vspace{0.5cm}
+
+    Specifications: Safety with respect to the domain $Q_s = [17,22]^N$.
+
+  \end{columns}
+
+\end{frame}
+
+\begin{frame}{Controller Synthesis for Temperature Regulation in a Circular Building}{Problem Solution:}
+  \pause
+  \centering
+  Results and Performance:\pause
+  \vspace{.5cm}
+  \resizebox{\textwidth}{!}{\begin{tabular}{lccccccc}
+    \toprule
+    \multirow{2}{*}{$N$}
+      & \multicolumn{2}{c}{\textsc{Abstraction}}
+      & \multicolumn{2}{c}{\textsc{Synthesis}}
+      & \multicolumn{2}{c}{\textsc{Total}}
+      & \multirow{2}{*}{$\%$ winning} \\
+      & Time (s) & RSS (MB)
+      & Time (s) & RSS (MB)
+      & Time (s) & RSS (MB)
+      & \\
+    \midrule
+    \pause
+    $3$ \pause& $10^{-2}$ & $5.269$ & $1.2\times 10^{-4}$ & $5.417$ & $1.01\times 10^{-2}$ & $5.417$ & $100$\\
+    \pause
+    $4$ \pause& $0.314$ & $74.340$ & $2.34\times 10^{-3}$ & $51.193$ & $0.316$ & $74.340$ & $100$\\
+    \pause
+    $5$ \pause& $12.975$ & $4270.179$ & $3.2\times 10^{-2}$ & $2420.382$ & $13.007$ & $4270.179$ & $100$\\
+    \pause
+    $6$ \pause& \multicolumn{7}{c}{{\color{red}Out of Memory Error (OOM)}}\\
+    \bottomrule
+  \end{tabular}}
+
+  \vspace{.5cm}
+  The number of abstract state-command pairs is $10^N \times 3^N = 30^N \implies$ exponential growth.
+
+  \vspace{.5cm}
+  An alternative is hence needed to overcome the ``Curse of Dimensionality''.
+
+\end{frame}
+
+\section{Framework}
+
+
+
+\begin{frame}{A Reusable Framework for Symbolic Control}
+  {One foundation for different control problems:}
+
+  \centering
+
+  \pause
+
+  \begin{tikzpicture}
+
+
+    \node[
+      fw main,
+      text width=3.3cm,
+      minimum height=1.5cm
+    ] (framework) at (4.8,0)
+      {\textbf{Shared framework}\\[0.4ex]
+       Certified abstraction $\to$ controller synthesis};
+
+    \pause
+
+    % Application models
+    \node[fw box, text width=2.65cm]
+      (navigation) at (0,1.4)
+      {Navigation problem};
+
+      \pause
+
+    \node[fw box, text width=2.65cm]
+      (temperature) at (0,0)
+      {Temperature regulation problem};
+
+      \pause
+
+    \node[fw box, text width=2.65cm]
+      (other) at (0,-1.4)
+      {Another compatible problem};
+
+      \pause
+
+
+          % Connections
+    \draw[fw arrow]
+      (navigation.east) -- (framework.west);
+
+    \draw[fw arrow]
+      (temperature.east) -- (framework.west);
+
+    \draw[fw arrow]
+      (other.east) -- (framework.west);
+
+
+    % Shared framework
+
+    \pause
+    
+    % Outputs
+    \node[fw box, text width=2.35cm]
+      (domain) at (9.7,0.8)
+      {Winning domain};
+
+    \node[fw box, text width=2.35cm]
+      (policy) at (9.7,-0.8)
+      {Control policy};
+
+
+
+    \draw[fw arrow]
+      (framework.east) -- (domain.west);
+
+    \draw[fw arrow]
+      (framework.east) -- (policy.west);
+  \end{tikzpicture}
+
+
+  
+\end{frame}
+
+\begin{frame}{A Reusable Framework for Symbolic Control}
+  {One foundation for different control problems:}
+  \begin{columns}[T,onlytextwidth]
+    \column{0.31\textwidth}
+      \centering
+      {\color{fwAccent}\textbf{Reusability}}\\[0.3ex]
+      {\small
+       Apply validated methods\\
+       to different systems.}
+
+    \column{0.31\textwidth}
+      \centering
+      {\color{fwAccent}\textbf{Extensibility}}\\[0.3ex]
+      {\small
+       Introduce new methods\\
+       within the same framework.}
+
+    \column{0.31\textwidth}
+      \centering
+      {\color{fwAccent}\textbf{Comparability}}\\[0.3ex]
+      {\small
+       Evaluate alternatives\\
+       on a common problem.}
+  \end{columns}
+\end{frame}
+
+% ============================================================
+% Slide 2: Computational choices
+% ============================================================
+
+% \begin{frame}{A Reusable Framework for Symbolic Control}
+%   {Interchangeable computational methods:}
+
+%   \centering
+
+%   \begin{tikzpicture}
+%     % Background bands
+%     \node[fw band] at (0,2.7) {};
+%     \node[fw band] at (0,1.35) {};
+%     \node[fw band] at (0,0) {};
+
+%     % Reachable-set enclosure methods
+%     \node[
+%       align=left,
+%       text width=3.3cm,
+%       font=\small
+%     ] at (-4.55,2.7)
+%       {\textbf{Enclosure method}};
+
+%     \node[fw box, text width=3.15cm]
+%       at (-0.6,2.7)
+%       {Bounded derivatives};
+
+%     \node[fw box, text width=3.15cm]
+%       at (3.55,2.7)
+%       {Monotonicity};
+
+%     % Transition representations
+%     \node[
+%       align=left,
+%       text width=3.3cm,
+%       font=\small
+%     ] at (-4.55,1.35)
+%       {\textbf{Transition handling}};
+
+%     \node[fw box, text width=3.15cm]
+%       at (-0.6,1.35)
+%       {On-demand};
+
+%     \node[fw box, text width=3.15cm]
+%       at (3.55,1.35)
+%       {Factored};
+
+%     % Synthesis strategies
+%     \node[
+%       align=left,
+%       text width=3.3cm,
+%       font=\small
+%     ] at (-4.55,0)
+%       {\textbf{Synthesis strategy}};
+
+%     \node[fw box, text width=3.15cm]
+%       at (-0.6,0)
+%       {Fixed-point scans};
+
+%     \node[fw box, text width=3.15cm]
+%       at (3.55,0)
+%       {Worklists};
+
+%     % Connections between stages
+%     \draw[fw arrow] (0,2.17) -- (0,1.88);
+%     \draw[fw arrow] (0,0.82) -- (0,0.53);
+%   \end{tikzpicture}
+
+%   \medskip
+
+%   {\footnotesize
+%    Methods are combined according to their mathematical assumptions.\\
+%    Factored representations exploit suitable local system structure.
+%    \par}
+
+%   \pause
+%   \medskip
+
+%   {\small\color{fwAccent}
+%    Change a computational strategy while keeping the control problem fixed.
+%    \par}
+% \end{frame}
+
+
+% % ============================================================
+% % Slide 3: Research comparisons and transition to optimization
+% % ============================================================
+
+% \begin{frame}{A Reusable Framework for Symbolic Control}
+%   {A common basis for comparing algorithms:}
+
+%   \centering
+
+%   \begin{tikzpicture}
+%     % Fixed experimental problem
+%     \node[
+%       fw main,
+%       text width=9.4cm,
+%       minimum height=0.7cm
+%     ] (problem) at (0,3.25)
+%       {\textbf{Fixed model, grid, commands and objective}};
+
+%     % Compared methods
+%     \node[fw box, text width=4.2cm]
+%       (baseline) at (-3.3,1.95)
+%       {Baseline method};
+
+%     \node[fw box, text width=4.2cm]
+%       (variant) at (3.3,1.95)
+%       {Variant with one\\algorithmic change};
+
+%     % Mathematical validation
+%     \node[fw main, text width=9.4cm]
+%       (validation) at (0,0.55)
+%       {Validate the required mathematical result};
+
+%     % Performance measurements
+%     \node[
+%       fw box,
+%       text width=3.5cm,
+%       minimum height=0.7cm
+%     ] (time) at (-2.8,-0.75)
+%       {Execution time};
+
+%     \node[
+%       fw box,
+%       text width=3.5cm,
+%       minimum height=0.7cm
+%     ] (memory) at (2.8,-0.75)
+%       {Peak memory};
+
+%     % Connections
+%     \draw[fw arrow]
+%       (problem.south) -- (baseline.north);
+
+%     \draw[fw arrow]
+%       (problem.south) -- (variant.north);
+
+%     \draw[fw arrow]
+%       (baseline.south) -- (validation.north);
+
+%     \draw[fw arrow]
+%       (variant.south) -- (validation.north);
+
+%     \draw[fw arrow]
+%       (validation.south) -- (time.north);
+
+%     \draw[fw arrow]
+%       (validation.south) -- (memory.north);
+%   \end{tikzpicture}
+
+%   \smallskip
+%   \pause
+
+%   {\small
+%    \textbf{Ablation study:}
+%    identify the contribution of each improvement.}
+% \end{frame}
+
+\begin{frame}{The Benchmark}{Ablation Study:}
+  \centering
+  \pause
+
+  We fix:
+  \begin{itemize}
+    \item \textbf{CPU}: Intel Ultra 9 185H (22 threads) @ 4.800GHz
+    \item \textbf{RAM}: 32GB DDR5 @ 7.5GHz
+    \item \textbf{OS}: Arch Linux x86\_64
+    \item \textbf{Programming Language \& Compiler}: C++20, g++ (GCC) 16.2.1 20260810
+    \item \textbf{Time Window}: 60 seconds
+  \end{itemize}
+  To solve for the largest $N$ possible.
 \end{frame}
 
 

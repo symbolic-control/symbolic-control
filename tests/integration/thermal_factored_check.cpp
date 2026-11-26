@@ -1,5 +1,6 @@
 #include "../../apps/thermal/common_heater.hpp"
 #include "../../apps/thermal/factored.hpp"
+#include "../../apps/thermal/naive_transitions.hpp"
 
 #include <algorithm>
 #include <array>
@@ -80,6 +81,24 @@ void check_thermal_ablation() {
     }
 
     const BoxSuccessorCursor cursor(transitions);
+    const auto eager = checked(NaiveTransitions::materialize(cursor));
+    auto eager_ws = checked(eager.make_workspace());
+    auto cursor_ws = checked(cursor.make_workspace());
+    std::size_t edges = 0;
+    for (std::uint64_t s = 0; s <= grid.cell_count(); ++s) {
+        for (std::uint64_t u = 1; u <= commands.command_count(); ++u) {
+            checked(cursor.start({s}, {u}, cursor_ws));
+            checked(eager.start({s}, {u}, eager_ws));
+            for (;;) {
+                const auto expected = checked(cursor.next(cursor_ws));
+                check(checked(eager.next(eager_ws)) == expected, "Eager thermal row changed a successor.");
+                if (!expected) break;
+                if (s != 0) ++edges;
+            }
+        }
+    }
+    check(eager.row_count() == grid.cell_count() * commands.command_count() && eager.edge_count() == edges,
+          "Eager abstraction counts disagree with the enumerated relation.");
     auto safe = checked(PackedStateSet::create(grid.cell_count()));
     safe.fill();
     checked(safe.set(outside_state, false));
@@ -87,6 +106,11 @@ void check_thermal_ablation() {
     auto builder = checked(DensePolicyBuilder::create(safe, commands.command_count()));
     const auto generic = checked(synthesize_safety_controller(
         predecessor, safe, std::move(builder), SafetyWitnessStorage::reuse_builder));
+    const auto eager_pre = checked(ExplicitPredecessor<NaiveTransitions>::create(eager, safe));
+    auto eager_builder = checked(DensePolicyBuilder::create(safe, commands.command_count()));
+    const auto naive = checked(synthesize_safety_controller(
+        eager_pre, safe, std::move(eager_builder), SafetyWitnessStorage::reuse_builder));
+    check(checked(naive.winning_domain().equals(generic.winning_domain())), "Eager safety domain changed.");
     const auto grid_pre = checked(ExplicitPredecessor<decltype(cursor)>::create(
         cursor, safe, {.worker_count = 3, .full_grid_shortcut = true}));
     auto grid_builder = checked(DensePolicyBuilder::create(safe, commands.command_count()));
@@ -123,6 +147,9 @@ void check_thermal_ablation() {
         }
     };
     for (std::uint64_t state = 1; state <= grid.cell_count(); ++state) {
+        check(std::get<ApplyCommand>(checked(naive.query({state}))).command ==
+              std::get<ApplyCommand>(checked(generic.query({state}))).command,
+              "Eager synthesis changed the selected heater vector.");
         check(std::get<ApplyCommand>(checked(compact.query({state}))).command ==
               std::get<ApplyCommand>(checked(generic.query({state}))).command,
               "Full-grid containment changed the selected command.");

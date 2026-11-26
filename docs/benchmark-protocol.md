@@ -125,14 +125,48 @@ output sets and ordered witnesses in both modes.
 
 The thermal app fixes the competition dynamics, the comfort box [17, 22],
 ten half-degree cells and the heater levels {0, 0.3, 0.6} per room.
-Compare the two solvers in the same executable and at the same room count.
+Compare the solvers in the same executable and at the same room count.
 
 ```sh
 make apps
+build/bin/thermal --rooms 4 --solver naive
 build/bin/thermal --rooms 5 --solver generic
 build/bin/thermal --rooms 5 --solver factored
 printf '17 17.5 22\n' | build/bin/thermal --rooms 3 --solver factored --observe
 ```
+
+The serial `naive` baseline constructs the full transition relation before
+synthesis. There are `10^N` ordinary cells, `3^N` joint heater settings and `30^N`
+state-command pairs. For each pair it evaluates the monotone corner enclosure
+and stores every possible successor, including state zero if the box can exit
+the comfort zone. One row offset per pair and one 32-bit ID per successor are
+stored, plus a final end offset. The table stays resident during synthesis.
+
+The baseline and serial `generic` solver use the same safety fixed point and
+ascending command tie-break. `winning_states` counts ordinary cells in the
+computed maximal controlled-invariant set. `winning_percent` uses `10^N` as
+the denominator. The timings are elapsed seconds for abstraction and policy
+synthesis. Their sum is `total_seconds`. Reading RSS, counting cells for
+display and optional feedback I/O are outside these timers.
+
+The baseline prints `abstraction_peak_rss_kib`, `synthesis_peak_rss_kib` and
+`peak_rss_kib` in KiB (1,024 bytes). The last value is the larger process
+high-water mark recorded at the two boundaries. On Linux, independent phase
+peaks use `VmHWM` after resetting `/proc/self/clear_refs` at each phase start.
+If the reset is denied, the process peak is still available on Linux.
+macOS provides the process peak via `getrusage`. Unsupported measurements
+print `unavailable`.
+
+For example, this Linux trial allows 60 seconds and 8 GiB of virtual address
+space. The subshell confines the memory limit to this run.
+
+```sh
+(ulimit -v 8388608 && timeout 60s build/bin/thermal --solver naive --rooms 4)
+```
+
+Keep the machine, build flags and memory limit fixed while increasing N.
+Count only successful runs that report a completed policy within the budget.
+A timeout or allocation failure is an incomplete run.
 
 The default solver is `generic`. Its abstraction phase sets up the grid,
 commands and on-demand transition provider. Its synthesis phase includes the

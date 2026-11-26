@@ -1,4 +1,6 @@
+#include "naive_transitions.hpp"
 #include "observation_io.hpp"
+#include "peak_rss.hpp"
 
 #include <algorithm>
 #include <bit>
@@ -15,6 +17,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -33,7 +36,11 @@ using namespace symbolic;
 using namespace symbolic::thermal;
 using Clock = std::chrono::steady_clock;
 
-enum class Solver { generic, factored, common_heater };
+enum class Solver { generic, naive, factored, common_heater };
+
+bool uses_flat_grid(Solver solver) {
+    return solver == Solver::generic || solver == Solver::naive;
+}
 
 struct NamedStencil {
     std::string_view name;
@@ -59,10 +66,11 @@ struct Options {
 constexpr auto max_flat_rooms = std::numeric_limits<std::uint64_t>::digits10;
 
 void usage(std::ostream& output) {
-    output << "Usage: thermal --rooms N [--solver generic|factored|common-heater] [--threads T]\n"
+    output << "Usage: thermal --rooms N [--solver naive|generic|factored|common-heater] [--threads T]\n"
               "       [--observe [--baseline-text-io] | --observe-digits CELLS.bin HEATERS.bin\n"
               "        | --observe-cells CELLS.bin (common-heater broadcast)]\n"
-              "       [--stencil table|threshold|simd] [--full-grid-pre (generic solver)]\n";
+              "       [--stencil table|threshold|simd] [--full-grid-pre (generic solver)]\n"
+              "       naive stores all transitions and runs serially. N must be at least 3.\n";
 }
 
 std::size_t positive_integer(std::string_view argument) {
@@ -125,12 +133,14 @@ Options parse(int argc, char** argv) {
             options.stencil = *choice;
         } else if (value == "generic") {
             options.solver = Solver::generic;
+        } else if (value == "naive") {
+            options.solver = Solver::naive;
         } else if (value == "factored") {
             options.solver = Solver::factored;
         } else if (value == "common-heater") {
             options.solver = Solver::common_heater;
         } else {
-            throw std::invalid_argument("Expected --solver generic, factored or common-heater.");
+            throw std::invalid_argument("Expected --solver naive, generic, factored or common-heater.");
         }
     }
     if ((options.observe && options.digit_files) || (options.baseline_text_io && !options.observe)) {
@@ -146,10 +156,13 @@ Options parse(int argc, char** argv) {
     if (options.rooms < minimum_rooms) {
         throw std::invalid_argument("Use --rooms with at least three rooms.");
     }
+    if (options.solver == Solver::naive && options.threads != 1) {
+        throw std::invalid_argument("The naive baseline uses one worker. Use --threads 1 or omit --threads.");
+    }
     if (options.full_grid_shortcut && options.solver != Solver::generic) {
         throw std::invalid_argument("--full-grid-pre requires the generic predecessor.");
     }
-    if (options.solver == Solver::generic && options.rooms > max_flat_rooms) {
+    if (uses_flat_grid(options.solver) && options.rooms > max_flat_rooms) {
         throw std::invalid_argument("The grid exceeds 64-bit state IDs. Use --solver factored.");
     }
     const bool observing = options.observe || options.digit_files.has_value();
@@ -171,16 +184,16 @@ T checked(Result<T> result) {
 }
 
 void report_times(const Options& options, std::string_view solver, std::string_view backend,
-                  Clock::time_point start, Clock::time_point abstracted, Clock::time_point synthesized)
+                  Clock::duration abstraction, Clock::duration synthesis)
 {
     std::cout << std::setprecision(10)
               << "solver=" << solver << '\n'
               << "rooms=" << options.rooms << '\n'
               << "backend=" << backend << '\n'
               << "workers_requested=" << options.threads << '\n'
-              << "abstraction_seconds=" << std::chrono::duration<double>(abstracted - start).count() << '\n'
-              << "synthesis_seconds=" << std::chrono::duration<double>(synthesized - abstracted).count() << '\n'
-              << "total_seconds=" << std::chrono::duration<double>(synthesized - start).count() << '\n';
+              << "abstraction_seconds=" << std::chrono::duration<double>(abstraction).count() << '\n'
+              << "synthesis_seconds=" << std::chrono::duration<double>(synthesis).count() << '\n'
+              << "total_seconds=" << std::chrono::duration<double>(abstraction + synthesis).count() << '\n';
 }
 
 void print_command(ConstVectorView heaters) {
@@ -195,7 +208,10 @@ void print_command(ConstVectorView heaters) {
     std::cout << '\n';
 }
 
-void run_generic(const Options& options, ConstVectorView observation) {
+void run_flat(const Options& options, ConstVectorView observation) {
+    const bool naive = options.solver == Solver::naive;
+    PhaseRss rss;
+    if (naive) rss.begin();
     const auto start = Clock::now();
     const auto grid = checked(UniformGrid::create(
         std::vector<GridAxis>(options.rooms, temperature_axis)));
@@ -206,7 +222,16 @@ void run_generic(const Options& options, ConstVectorView observation) {
     const auto transitions = checked(OnDemandTransitions<decltype(enclosure)>::create(
         grid, commands, enclosure, {}));
     const BoxSuccessorCursor cursor(transitions);
+    std::optional<NaiveTransitions> table;
+    if (naive) table.emplace(checked(NaiveTransitions::materialize(cursor)));
     const auto abstracted = Clock::now();
+    PhaseRss::KiB abstraction_peak;
+    auto synthesis_start = abstracted;
+    if (naive) {
+        abstraction_peak = rss.finish();
+        rss.begin();
+        synthesis_start = Clock::now();
+    }
 
     auto safe = checked(PackedStateSet::create(grid.cell_count()));
     safe.fill();
@@ -218,19 +243,30 @@ void run_generic(const Options& options, ConstVectorView observation) {
         .witness_storage = ParallelWitnessStorage::compact_reuse,
         .full_grid_shortcut = options.full_grid_shortcut
     };
-    const auto predecessor = checked(ExplicitPredecessor<decltype(cursor)>::create(
-        cursor, safe, execution));
-    auto builder = checked(DensePolicyBuilder::create(safe, commands.command_count()));
-    const auto policy = checked(synthesize_safety_controller(
-        predecessor, safe, std::move(builder), SafetyWitnessStorage::reuse_builder));
+    const auto synthesize = [&](const auto& relation) {
+        using Relation = std::remove_cvref_t<decltype(relation)>;
+        const auto predecessor = checked(ExplicitPredecessor<Relation>::create(relation, safe, execution));
+        auto builder = checked(DensePolicyBuilder::create(safe, commands.command_count()));
+        return checked(synthesize_safety_controller(
+            predecessor, safe, std::move(builder), SafetyWitnessStorage::reuse_builder));
+    };
+    const auto policy = table ? synthesize(*table) : synthesize(cursor);
     const auto synthesized = Clock::now();
+    const auto synthesis_peak = naive ? rss.finish() : std::nullopt;
 
     std::uint64_t winning_states = 0;
     for (const auto word : policy.winning_domain().words()) {
         winning_states += std::popcount(word);
     }
-    report_times(options, "generic", use_openmp ? "openmp" : "cpp_threads",
-                 start, abstracted, synthesized);
+    report_times(options, naive ? "naive" : "generic", naive ? "serial" : (use_openmp ? "openmp" : "cpp_threads"),
+                 abstracted - start, synthesized - synthesis_start);
+    if (table) {
+        print_peak(std::cout, "abstraction_peak_rss_kib", abstraction_peak);
+        print_peak(std::cout, "synthesis_peak_rss_kib", synthesis_peak);
+        print_peak(std::cout, "peak_rss_kib", rss.overall());
+        std::cout << "state_command_pairs=" << table->row_count() << '\n'
+                  << "stored_successors=" << table->edge_count() << '\n';
+    }
     std::cout << "full_grid_pre=" << (options.full_grid_shortcut ? "on" : "off") << '\n';
     std::cout << "ordinary_states=" << grid.cell_count() << '\n'
               << "winning_states=" << winning_states << '\n'
@@ -271,7 +307,7 @@ void run_common_heater(const Options& options) {
     const auto start = Clock::now();
     const auto policy = checked(CommonHeaterPolicy::synthesize(options.rooms));
     const auto synthesized = Clock::now();
-    report_times(options, "common-heater", "serial", start, start, synthesized);
+    report_times(options, "common-heater", "serial", Clock::duration::zero(), synthesized - start);
     report_full_domain(options.rooms);
     std::cout << "common_heater=" << policy.heater_level() << '\n';
 
@@ -306,7 +342,7 @@ void run_factored(const Options& options, ConstVectorView observation) {
     const auto synthesized = Clock::now();
 
     report_times(options, "factored", options.threads == 1 ? "serial" : "openmp",
-                 start, abstracted, synthesized);
+                 abstracted - start, synthesized - abstracted);
     if (options.observe || options.digit_files) {
         std::cout << "stencil=" << stencil.name << '\n';
     }
@@ -350,9 +386,9 @@ int main(int argc, char** argv) {
             std::ios::sync_with_stdio(false);
             std::cin.tie(nullptr);
         }
-        if (options.digit_files && options.solver == Solver::generic) {
+        if (options.digit_files && uses_flat_grid(options.solver)) {
             observation = read_cell_representatives(*options.digit_files, options.rooms);
-        } else if (options.observe && (options.solver == Solver::generic || options.baseline_text_io)) {
+        } else if (options.observe && (uses_flat_grid(options.solver) || options.baseline_text_io)) {
             observation.resize(options.rooms);
             for (auto& temperature : observation) {
                 if (!(std::cin >> temperature)) {
@@ -360,8 +396,8 @@ int main(int argc, char** argv) {
                 }
             }
         }
-        if (options.solver == Solver::generic) {
-            run_generic(options, observation);
+        if (uses_flat_grid(options.solver)) {
+            run_flat(options, observation);
         } else if (options.solver == Solver::factored) {
             run_factored(options, observation);
         } else {
