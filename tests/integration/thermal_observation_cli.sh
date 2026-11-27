@@ -40,6 +40,11 @@ reject "$thermal" --solver naive --rooms 2
 reject "$thermal" --solver naive --rooms 3 --threads 2
 reject "$thermal" --solver naive --rooms 3 --full-grid-pre
 
+"$thermal" --rooms 3 --solver generic --simd-enclosure < /dev/null > "$tmp/log"
+grep -qx 'simd_enclosure=on' "$tmp/log"
+grep -qx 'winning_states=1000' "$tmp/log"
+reject "$thermal" --rooms 3 --solver factored --simd-enclosure
+
 for stencil in table threshold simd; do
     "$thermal" --rooms 3 --solver factored --stencil "$stencil" --observe < "$tmp/temperatures" > "$tmp/log"
     grep -qx "stencil=$stencil" "$tmp/log"

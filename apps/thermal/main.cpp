@@ -1,6 +1,10 @@
 #include "naive_transitions.hpp"
 #include "observation_io.hpp"
 #include "peak_rss.hpp"
+#ifdef SYMBOLIC_THERMAL_CUDA
+#include "cuda/device.hpp"
+#include "cuda/model.hpp"
+#endif
 
 #include <algorithm>
 #include <bit>
@@ -36,10 +40,10 @@ using namespace symbolic;
 using namespace symbolic::thermal;
 using Clock = std::chrono::steady_clock;
 
-enum class Solver { generic, naive, factored, common_heater };
+enum class Solver { generic, cuda, naive, factored, common_heater };
 
 bool uses_flat_grid(Solver solver) {
-    return solver == Solver::generic || solver == Solver::naive;
+    return solver == Solver::generic || solver == Solver::cuda || solver == Solver::naive;
 }
 
 struct NamedStencil {
@@ -58,6 +62,7 @@ struct Options {
     bool observe = false;
     bool baseline_text_io = false;
     bool full_grid_shortcut = false;
+    bool simd_enclosure = false;
     std::optional<DigitFiles> digit_files;
     std::optional<std::filesystem::path> broadcast_cells;
     std::optional<NamedStencil> stencil;
@@ -66,10 +71,11 @@ struct Options {
 constexpr auto max_flat_rooms = std::numeric_limits<std::uint64_t>::digits10;
 
 void usage(std::ostream& output) {
-    output << "Usage: thermal --rooms N [--solver naive|generic|factored|common-heater] [--threads T]\n"
+    output << "Usage: thermal --rooms N [--solver naive|generic|cuda|factored|common-heater] [--threads T]\n"
               "       [--observe [--baseline-text-io] | --observe-digits CELLS.bin HEATERS.bin\n"
               "        | --observe-cells CELLS.bin (common-heater broadcast)]\n"
               "       [--stencil table|threshold|simd] [--full-grid-pre (generic solver)]\n"
+              "       [--simd-enclosure (generic solver)]\n"
               "       naive stores all transitions and runs serially. N must be at least 3.\n";
 }
 
@@ -89,6 +95,10 @@ Options parse(int argc, char** argv) {
         const std::string_view name(argv[arg]);
         if (name == "--full-grid-pre") {
             options.full_grid_shortcut = true;
+            continue;
+        }
+        if (name == "--simd-enclosure") {
+            options.simd_enclosure = true;
             continue;
         }
         if (name == "--observe") {
@@ -133,6 +143,8 @@ Options parse(int argc, char** argv) {
             options.stencil = *choice;
         } else if (value == "generic") {
             options.solver = Solver::generic;
+        } else if (value == "cuda") {
+            options.solver = Solver::cuda;
         } else if (value == "naive") {
             options.solver = Solver::naive;
         } else if (value == "factored") {
@@ -140,7 +152,7 @@ Options parse(int argc, char** argv) {
         } else if (value == "common-heater") {
             options.solver = Solver::common_heater;
         } else {
-            throw std::invalid_argument("Expected --solver naive, generic, factored or common-heater.");
+            throw std::invalid_argument("Expected --solver naive, generic, cuda, factored or common-heater.");
         }
     }
     if ((options.observe && options.digit_files) || (options.baseline_text_io && !options.observe)) {
@@ -153,6 +165,13 @@ Options parse(int argc, char** argv) {
     if (options.solver == Solver::common_heater && (options.threads != 1 || options.baseline_text_io)) {
         throw std::invalid_argument("The common-heater solver uses serial, streaming observation I/O.");
     }
+    if (options.solver == Solver::cuda) {
+#ifndef SYMBOLIC_THERMAL_CUDA
+        throw std::invalid_argument("--solver cuda requires a CUDA=1 build.");
+#endif
+        if (options.threads != 1)
+            throw std::invalid_argument("--threads sets CPU parallelism. Omit it with --solver cuda.");
+    }
     if (options.rooms < minimum_rooms) {
         throw std::invalid_argument("Use --rooms with at least three rooms.");
     }
@@ -161,6 +180,9 @@ Options parse(int argc, char** argv) {
     }
     if (options.full_grid_shortcut && options.solver != Solver::generic) {
         throw std::invalid_argument("--full-grid-pre requires the generic predecessor.");
+    }
+    if (options.simd_enclosure && options.solver != Solver::generic) {
+        throw std::invalid_argument("--simd-enclosure requires --solver generic.");
     }
     if (uses_flat_grid(options.solver) && options.rooms > max_flat_rooms) {
         throw std::invalid_argument("The grid exceeds 64-bit state IDs. Use --solver factored.");
@@ -217,13 +239,21 @@ void run_flat(const Options& options, ConstVectorView observation) {
         std::vector<GridAxis>(options.rooms, temperature_axis)));
     const auto commands = checked(CartesianCommandSet::create(
         std::vector<ConstVectorView>(options.rooms, heater_levels)));
-    const RingDynamics model(options.rooms);
+    const RingDynamics model(options.rooms,
+                             options.simd_enclosure ? enclose_ring_point_simd : nullptr);
     const MonotoneEnclosure enclosure(model, AssumeComponentwiseMonotone{});
     const auto transitions = checked(OnDemandTransitions<decltype(enclosure)>::create(
         grid, commands, enclosure, {}));
     const BoxSuccessorCursor cursor(transitions);
     std::optional<NaiveTransitions> table;
     if (naive) table.emplace(checked(NaiveTransitions::materialize(cursor)));
+#ifdef SYMBOLIC_THERMAL_CUDA
+    std::optional<gpu::Grid> device_grid;
+    if (options.solver == Solver::cuda) {
+        device_grid = gpu::make_grid(options.rooms);
+        gpu::check_capacity(*device_grid);
+    }
+#endif
     const auto abstracted = Clock::now();
     PhaseRss::KiB abstraction_peak;
     auto synthesis_start = abstracted;
@@ -250,7 +280,20 @@ void run_flat(const Options& options, ConstVectorView observation) {
         return checked(synthesize_safety_controller(
             predecessor, safe, std::move(builder), SafetyWitnessStorage::reuse_builder));
     };
-    const auto policy = table ? synthesize(*table) : synthesize(cursor);
+    unsigned gpu_passes = 0;
+    const auto policy = [&] {
+#ifdef SYMBOLIC_THERMAL_CUDA
+        if (device_grid) {
+            auto builder = checked(DensePolicyBuilder::create(safe, commands.command_count()));
+            gpu_passes = gpu::solve(*device_grid, safe.words().data(),
+                [](void* context, std::uint64_t state, std::uint32_t command) {
+                    checked(static_cast<DensePolicyBuilder*>(context)->record_command({state}, {command}));
+                }, &builder);
+            return checked(std::move(builder).finish(builder.recorded_domain()));
+        }
+#endif
+        return table ? synthesize(*table) : synthesize(cursor);
+    }();
     const auto synthesized = Clock::now();
     const auto synthesis_peak = naive ? rss.finish() : std::nullopt;
 
@@ -258,8 +301,13 @@ void run_flat(const Options& options, ConstVectorView observation) {
     for (const auto word : policy.winning_domain().words()) {
         winning_states += std::popcount(word);
     }
-    report_times(options, naive ? "naive" : "generic", naive ? "serial" : (use_openmp ? "openmp" : "cpp_threads"),
-                 abstracted - start, synthesized - synthesis_start);
+    if (options.solver == Solver::cuda) {
+        report_times(options, "cuda", "cuda", abstracted - start, synthesized - synthesis_start);
+        std::cout << "fixed_point_passes=" << gpu_passes << '\n';
+    } else {
+        report_times(options, naive ? "naive" : "generic", naive ? "serial" : (use_openmp ? "openmp" : "cpp_threads"),
+                     abstracted - start, synthesized - synthesis_start);
+    }
     if (table) {
         print_peak(std::cout, "abstraction_peak_rss_kib", abstraction_peak);
         print_peak(std::cout, "synthesis_peak_rss_kib", synthesis_peak);
@@ -267,8 +315,9 @@ void run_flat(const Options& options, ConstVectorView observation) {
         std::cout << "state_command_pairs=" << table->row_count() << '\n'
                   << "stored_successors=" << table->edge_count() << '\n';
     }
-    std::cout << "full_grid_pre=" << (options.full_grid_shortcut ? "on" : "off") << '\n';
-    std::cout << "ordinary_states=" << grid.cell_count() << '\n'
+    std::cout << "full_grid_pre=" << (options.full_grid_shortcut ? "on" : "off") << '\n'
+              << "simd_enclosure=" << (options.simd_enclosure ? "on" : "off") << '\n'
+              << "ordinary_states=" << grid.cell_count() << '\n'
               << "winning_states=" << winning_states << '\n'
               << "winning_percent=" << 100.0L * winning_states / grid.cell_count() << '\n';
 

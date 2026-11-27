@@ -60,6 +60,47 @@ constexpr RoomCoefficients room_coefficients(std::size_t digit) noexcept
 static_assert(heater_gain % heater_scale == 0);
 static_assert(room_coefficients(heater_levels.size() - 1).own_gain >= 0);
 
+namespace detail {
+
+template<class RoomEnclosure>
+[[nodiscard]] bool enclose_ring_point(ConstVectorView state, ConstVectorView command,
+                                      MutableBoxView output, RoomEnclosure enclose_room) noexcept
+{
+    for (std::size_t i = 0; i < state.size(); ++i) {
+        const auto level = std::ranges::find(heater_levels, command[i]);
+        if (level == heater_levels.end()) {
+            return false;
+        }
+        const Real left = state[i == 0 ? state.size() - 1 : i - 1];
+        const Real right = state[i + 1 == state.size() ? 0 : i + 1];
+        const auto [lower, upper] = enclose_room(
+            left, state[i], right, room_coefficients(level - heater_levels.begin()));
+        output.lower[i] = lower;
+        output.upper[i] = upper;
+    }
+    return true;
+}
+
+[[nodiscard]] inline std::array<Real, 2> enclose_room_scalar(
+    Real left, Real own, Real right, RoomCoefficients coefficients) noexcept
+{
+    const auto [own_gain, offset] = coefficients;
+    return {
+        div_down(add_down(
+            add_down(mul_down(neighbour_gain, add_down(left, right)), mul_down(own_gain, own)),
+            offset), coefficient_scale),
+        div_up(add_up(
+            add_up(mul_up(neighbour_gain, add_up(left, right)), mul_up(own_gain, own)),
+            offset), coefficient_scale)
+    };
+}
+
+} // namespace detail
+
+/** @brief Encloses a validated ring point using two hardware vector lanes. */
+[[nodiscard]] bool enclose_ring_point_simd(
+    ConstVectorView state, ConstVectorView command, MutableBoxView output) noexcept;
+
 /**
  * @brief Certifies one step of the ring dynamics from a point observation.
  *
@@ -74,7 +115,12 @@ class RingDynamics {
 public:
     struct Workspace {};
 
-    explicit RingDynamics(std::size_t rooms) noexcept : rooms_(rooms) {}
+    // The kernel receives dimension-checked temperatures in the comfort box.
+    // It returns false when any heater level is invalid.
+    using PointKernel = bool (*)(ConstVectorView, ConstVectorView, MutableBoxView) noexcept;
+
+    explicit RingDynamics(std::size_t rooms, PointKernel kernel = nullptr) noexcept
+        : rooms_(rooms), kernel_(kernel) {}
 
     [[nodiscard]] std::size_t state_dimension() const noexcept { return rooms_; }
     [[nodiscard]] std::size_t command_dimension() const noexcept { return rooms_; }
@@ -105,29 +151,19 @@ public:
             });
         }
 
-        for (std::size_t i = 0; i < rooms_; ++i) {
-            const auto level = std::ranges::find(heater_levels, command[i]);
-            if (level == heater_levels.end()) {
-                return Result<void>::failure({
-                    ErrorCode::invalid_argument, operation, "Unknown thermal heater level."
-                });
-            }
-            const auto [own_gain, offset] = room_coefficients(level - heater_levels.begin());
-            const Real left = state[i == 0 ? rooms_ - 1 : i - 1];
-            const Real right = state[i + 1 == rooms_ ? 0 : i + 1];
-            const Real own = state[i];
-            output.lower[i] = div_down(add_down(
-                add_down(mul_down(neighbour_gain, add_down(left, right)), mul_down(own_gain, own)),
-                offset), coefficient_scale);
-            output.upper[i] = div_up(add_up(
-                add_up(mul_up(neighbour_gain, add_up(left, right)), mul_up(own_gain, own)),
-                offset), coefficient_scale);
+        const bool valid = kernel_ ? kernel_(state, command, output)
+            : detail::enclose_ring_point(state, command, output, detail::enclose_room_scalar);
+        if (!valid) {
+            return Result<void>::failure({
+                ErrorCode::invalid_argument, operation, "Unknown thermal heater level."
+            });
         }
         return Result<void>::success();
     }
 
 private:
     std::size_t rooms_;
+    PointKernel kernel_;
 };
 
 static_assert(CertifiedDynamicsEvaluator<RingDynamics>);

@@ -47,18 +47,39 @@ void check_thermal_ablation() {
     const ConstVectorView levels = heater_levels;
     const auto commands = checked(CartesianCommandSet::create(std::array{levels, levels, levels}));
     const RingDynamics model(rooms);
+    const RingDynamics simd_model(rooms, enclose_ring_point_simd);
     const MonotoneEnclosure enclosure(model, AssumeComponentwiseMonotone{});
+    const MonotoneEnclosure simd_enclosure(simd_model, AssumeComponentwiseMonotone{});
     const auto transitions = checked(OnDemandTransitions<decltype(enclosure)>::create(
         grid, commands, enclosure, {}));
+    const auto simd_transitions = checked(OnDemandTransitions<decltype(simd_enclosure)>::create(
+        grid, commands, simd_enclosure, {}));
     auto workspace = checked(transitions.make_workspace());
     const FactoredAbstraction factored;
+
+    auto scalar_point_workspace = checked(model.make_workspace());
+    auto simd_point_workspace = checked(simd_model.make_workspace());
+    std::array<Real, rooms> cell_lower{}, cell_upper{}, command_values{};
+    std::array<Real, rooms> scalar_lower{}, scalar_upper{}, simd_lower{}, simd_upper{};
+    const auto compare_bounds = [&](ConstVectorView point) {
+        checked(model.evaluate_enclosed(
+            point, command_values, {}, {scalar_lower, scalar_upper}, scalar_point_workspace));
+        checked(simd_model.evaluate_enclosed(
+            point, command_values, {}, {simd_lower, simd_upper}, simd_point_workspace));
+        check(scalar_lower == simd_lower && scalar_upper == simd_upper,
+              "SIMD changed an outward-rounded thermal bound.");
+    };
 
     // At three rooms each possible ordered neighbourhood occurs at every
     // coordinate. This also exercises all heater digits for each row.
     std::array<CellIndex, rooms> coordinates{};
     for (std::uint64_t state = 1; state <= grid.cell_count(); ++state) {
         checked(grid.decode({state}, coordinates));
+        checked(grid.cell_bounds({state}, {cell_lower, cell_upper}));
         for (std::uint64_t command = 1; command <= commands.command_count(); ++command) {
+            checked(commands.command({command}, command_values));
+            compare_bounds(cell_lower);
+            compare_bounds(cell_upper);
             const auto box = checked(transitions.successors({state}, {command}, workspace));
             auto digits = command - 1;
             bool exits = false;
@@ -106,6 +127,13 @@ void check_thermal_ablation() {
     auto builder = checked(DensePolicyBuilder::create(safe, commands.command_count()));
     const auto generic = checked(synthesize_safety_controller(
         predecessor, safe, std::move(builder), SafetyWitnessStorage::reuse_builder));
+    const BoxSuccessorCursor simd_cursor(simd_transitions);
+    const auto simd_pre = checked(ExplicitPredecessor<decltype(simd_cursor)>::create(simd_cursor, safe));
+    auto simd_builder = checked(DensePolicyBuilder::create(safe, commands.command_count()));
+    const auto vectorized_generic = checked(synthesize_safety_controller(
+        simd_pre, safe, std::move(simd_builder), SafetyWitnessStorage::reuse_builder));
+    check(checked(vectorized_generic.winning_domain().equals(generic.winning_domain())),
+          "SIMD enclosure changed the maximal safety domain.");
     const auto eager_pre = checked(ExplicitPredecessor<NaiveTransitions>::create(eager, safe));
     auto eager_builder = checked(DensePolicyBuilder::create(safe, commands.command_count()));
     const auto naive = checked(synthesize_safety_controller(
@@ -147,6 +175,9 @@ void check_thermal_ablation() {
         }
     };
     for (std::uint64_t state = 1; state <= grid.cell_count(); ++state) {
+        check(std::get<ApplyCommand>(checked(vectorized_generic.query({state}))).command ==
+              std::get<ApplyCommand>(checked(generic.query({state}))).command,
+              "SIMD enclosure changed the selected heater vector.");
         check(std::get<ApplyCommand>(checked(naive.query({state}))).command ==
               std::get<ApplyCommand>(checked(generic.query({state}))).command,
               "Eager synthesis changed the selected heater vector.");

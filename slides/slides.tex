@@ -13,6 +13,9 @@
 \usetikzlibrary{positioning, arrows}
 \usepackage{booktabs}
 \usepackage{multirow}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+\usepackage{natbib}
 
 \usetikzlibrary{arrows.meta}
 
@@ -183,7 +186,7 @@ Specifications}
     \midrule 
     \textbf{Total} & $14.321$ & $1052.555$ \\
     \midrule 
-    \textbf{$\#$Winning States} & \multicolumn{2}{c}{$216'680$ out of $300'001$ ($\approx 72.22\%$)} \\
+    \textbf{$\#$Winning States} & \multicolumn{2}{c}{$216'680$ out of $300'000$ ($\approx 72.22\%$)} \\
     \bottomrule
   \end{tabular}
 \end{frame}
@@ -396,160 +399,140 @@ Specifications}
 % Slide 2: Computational choices
 % ============================================================
 
-% \begin{frame}{A Reusable Framework for Symbolic Control}
-%   {Interchangeable computational methods:}
+\begin{frame}{A Reusable Framework for Symbolic Control}
+  {Interchangeable computational methods:}
 
-%   \centering
+  \centering
 
-%   \begin{tikzpicture}
-%     % Background bands
-%     \node[fw band] at (0,2.7) {};
-%     \node[fw band] at (0,1.35) {};
-%     \node[fw band] at (0,0) {};
+  \begin{tikzpicture}
+    % Background bands
+    \node[fw band] at (0,2.7) {};
+    \node[fw band] at (0,1.35) {};
 
-%     % Reachable-set enclosure methods
-%     \node[
-%       align=left,
-%       text width=3.3cm,
-%       font=\small
-%     ] at (-4.55,2.7)
-%       {\textbf{Enclosure method}};
+    % Reachable-set enclosure methods
+    \node[
+      align=left,
+      text width=3.3cm,
+      font=\small
+    ] at (-4.55,2.7)
+      {\textbf{Enclosure method}};
 
-%     \node[fw box, text width=3.15cm]
-%       at (-0.6,2.7)
-%       {Bounded derivatives};
+    \node[fw box, text width=3.15cm]
+      at (-0.6,2.7)
+      {Bounded derivatives};
 
-%     \node[fw box, text width=3.15cm]
-%       at (3.55,2.7)
-%       {Monotonicity};
+    \node[fw box, text width=3.15cm]
+      at (3.55,2.7)
+      {Monotonicity};
 
-%     % Transition representations
-%     \node[
-%       align=left,
-%       text width=3.3cm,
-%       font=\small
-%     ] at (-4.55,1.35)
-%       {\textbf{Transition handling}};
+    % Transition representations
+    \node[
+      align=left,
+      text width=3.3cm,
+      font=\small
+    ] at (-4.55,1.35)
+      {\textbf{Transition handling}};
 
-%     \node[fw box, text width=3.15cm]
-%       at (-0.6,1.35)
-%       {On-demand};
+    \node[fw box, text width=3.15cm]
+      at (-0.6,1.35)
+      {Lazy Abstration};
 
-%     \node[fw box, text width=3.15cm]
-%       at (3.55,1.35)
-%       {Factored};
+    \node[fw box, text width=3.15cm]
+      at (3.55,1.35)
+      {Compositional};
 
-%     % Synthesis strategies
-%     \node[
-%       align=left,
-%       text width=3.3cm,
-%       font=\small
-%     ] at (-4.55,0)
-%       {\textbf{Synthesis strategy}};
+  \end{tikzpicture}
 
-%     \node[fw box, text width=3.15cm]
-%       at (-0.6,0)
-%       {Fixed-point scans};
+  \medskip
 
-%     \node[fw box, text width=3.15cm]
-%       at (3.55,0)
-%       {Worklists};
+  {\footnotesize
+   Methods are combined according to their mathematical assumptions.\\
+   Compositional representations exploit suitable local system structure.
+   \par}
 
-%     % Connections between stages
-%     \draw[fw arrow] (0,2.17) -- (0,1.88);
-%     \draw[fw arrow] (0,0.82) -- (0,0.53);
-%   \end{tikzpicture}
+  \pause
+  \medskip
 
-%   \medskip
-
-%   {\footnotesize
-%    Methods are combined according to their mathematical assumptions.\\
-%    Factored representations exploit suitable local system structure.
-%    \par}
-
-%   \pause
-%   \medskip
-
-%   {\small\color{fwAccent}
-%    Change a computational strategy while keeping the control problem fixed.
-%    \par}
-% \end{frame}
+  {\small\color{fwAccent}
+   Change a computational strategy while keeping the control problem fixed.
+   \par}
+\end{frame}
 
 
-% % ============================================================
-% % Slide 3: Research comparisons and transition to optimization
-% % ============================================================
+% ============================================================
+% Slide 3: Research comparisons and transition to optimization
+% ============================================================
 
-% \begin{frame}{A Reusable Framework for Symbolic Control}
-%   {A common basis for comparing algorithms:}
+\begin{frame}{A Reusable Framework for Symbolic Control}
+  {A common basis for comparing algorithms:}
 
-%   \centering
+  \centering
 
-%   \begin{tikzpicture}
-%     % Fixed experimental problem
-%     \node[
-%       fw main,
-%       text width=9.4cm,
-%       minimum height=0.7cm
-%     ] (problem) at (0,3.25)
-%       {\textbf{Fixed model, grid, commands and objective}};
+  \begin{tikzpicture}
+    % Fixed experimental problem
+    \node[
+      fw main,
+      text width=9.4cm,
+      minimum height=0.7cm
+    ] (problem) at (0,3.25)
+      {\textbf{Fixed model, grid, commands and objective}};
 
-%     % Compared methods
-%     \node[fw box, text width=4.2cm]
-%       (baseline) at (-3.3,1.95)
-%       {Baseline method};
+    % Compared methods
+    \node[fw box, text width=4.2cm]
+      (baseline) at (-3.3,1.95)
+      {Baseline method};
 
-%     \node[fw box, text width=4.2cm]
-%       (variant) at (3.3,1.95)
-%       {Variant with one\\algorithmic change};
+    \node[fw box, text width=4.2cm]
+      (variant) at (3.3,1.95)
+      {Variant with one\\algorithmic change};
 
-%     % Mathematical validation
-%     \node[fw main, text width=9.4cm]
-%       (validation) at (0,0.55)
-%       {Validate the required mathematical result};
+    % Mathematical validation
+    \node[fw main, text width=9.4cm]
+      (validation) at (0,0.55)
+      {Validate the required mathematical result};
 
-%     % Performance measurements
-%     \node[
-%       fw box,
-%       text width=3.5cm,
-%       minimum height=0.7cm
-%     ] (time) at (-2.8,-0.75)
-%       {Execution time};
+    % Performance measurements
+    \node[
+      fw box,
+      text width=3.5cm,
+      minimum height=0.7cm
+    ] (time) at (-2.8,-0.75)
+      {Execution time};
 
-%     \node[
-%       fw box,
-%       text width=3.5cm,
-%       minimum height=0.7cm
-%     ] (memory) at (2.8,-0.75)
-%       {Peak memory};
+    \node[
+      fw box,
+      text width=3.5cm,
+      minimum height=0.7cm
+    ] (memory) at (2.8,-0.75)
+      {Peak memory};
 
-%     % Connections
-%     \draw[fw arrow]
-%       (problem.south) -- (baseline.north);
+    % Connections
+    \draw[fw arrow]
+      (problem.south) -- (baseline.north);
 
-%     \draw[fw arrow]
-%       (problem.south) -- (variant.north);
+    \draw[fw arrow]
+      (problem.south) -- (variant.north);
 
-%     \draw[fw arrow]
-%       (baseline.south) -- (validation.north);
+    \draw[fw arrow]
+      (baseline.south) -- (validation.north);
 
-%     \draw[fw arrow]
-%       (variant.south) -- (validation.north);
+    \draw[fw arrow]
+      (variant.south) -- (validation.north);
 
-%     \draw[fw arrow]
-%       (validation.south) -- (time.north);
+    \draw[fw arrow]
+      (validation.south) -- (time.north);
 
-%     \draw[fw arrow]
-%       (validation.south) -- (memory.north);
-%   \end{tikzpicture}
+    \draw[fw arrow]
+      (validation.south) -- (memory.north);
+  \end{tikzpicture}
 
-%   \smallskip
-%   \pause
+  \smallskip
+  \pause
 
-%   {\small
-%    \textbf{Ablation study:}
-%    identify the contribution of each improvement.}
-% \end{frame}
+  {\small
+   \textbf{Ablation study:}
+   identify the contribution of each improvement.}
+\end{frame}
 
 \begin{frame}{The Benchmark}{Ablation Study:}
   \centering
@@ -561,9 +544,248 @@ Specifications}
     \item \textbf{RAM}: 32GB DDR5 @ 7.5GHz
     \item \textbf{OS}: Arch Linux x86\_64
     \item \textbf{Programming Language \& Compiler}: C++20, g++ (GCC) 16.2.1 20260810
-    \item \textbf{Time Window}: 60 seconds
+    \item \textbf{Time Window}: 180 seconds
   \end{itemize}
   To solve for the largest $N$ possible.
+\end{frame}
+
+
+\begin{frame}{The Leaderboard}{}
+  \centering
+
+
+  \begin{tabular}{l c c c c c}
+    \toprule
+    \multirow{2}{*}{\textbf{Method}} & \multirow{2}{*}{\textbf{$N \uparrow$}} & \multicolumn{2}{c}{\textbf{Peak RSS (MB) $\downarrow$}} & \multicolumn{2}{c}{\textbf{Time (s) $\downarrow$}}\\
+     & & Abstract & Synthesis & Abstract & Synthesis \\
+    \midrule
+    Naive (Baseline) & $5$ & $4270.179$ & $2420.382$ & $12.975$ & $0.032$ \\
+    \bottomrule
+  \end{tabular}
+\end{frame}
+
+\section{Optimization Techniques}
+
+\begin{frame}{Optimization Techniques}{Lazy Abstraction}
+
+  \pause
+
+  We notice that abstraction is the main time and memory bottleneck
+  (abstraction stores $30^N$ integers upfront).
+  \vspace{0.25cm}
+
+  \pause
+
+  
+  The controller might not (\emph{and likely will not}) exploit all state-command pairs.
+  \vspace{0.25cm}
+
+  \pause
+
+  Safety synthesis can stop testing commands for a state as soon as it
+  finds one that keeps all possible successors in the candidate safe set.
+    \pause
+
+  \vspace{0.25cm}
+
+  Instead of pre-computing all states and commands then run synthesize, we 
+  utilize a \textbf{lazy abstraction} \citep{girard2024approches}.
+  \pause
+
+  \begin{block}{Heuristic Idea}
+    Instead of pre-computing all $30^N$ pairs, dynamically compute only the ones 
+    the controller queries.
+  \end{block}
+
+  
+\end{frame}
+
+\begin{frame}{Optimization Techniques}{Lazy Abstraction}
+
+  Let $S_0$ be the set of abstract cells in the safe region $Q_s$.
+  At iteration $k$, try commands $\sigma$ in order for each $\xi\in S_k$.
+
+  \pause
+  \begin{enumerate}
+    \item Use monotonicity to compute the enclosure
+      $\mathbb{Y}_{\xi,\sigma}$ and map it to the symbolic successor
+      set $g(\xi,\sigma)$.
+    \item If $\varnothing \neq g(\xi,\sigma)\subseteq S_k$, retain
+      $\xi$ in $S_{k+1}$, record $\sigma$ for this iteration, and
+      move to the next state.
+    \item If every command fails, omit $\xi$ from $S_{k+1}$.
+  \end{enumerate}
+
+  \pause
+  Repeat until $S_{k+1}=S_k$. The stabilized set is the winning domain,
+  and the commands recorded on the final pass define the controller $h$.
+
+\end{frame}
+
+\begin{frame}{Optimization Techniques}{Lazy Abstraction}
+  \tikzset{
+    stage/.style={
+      draw, thick, rounded corners=3pt,
+      minimum width=28mm, minimum height=8mm,
+      font=\small
+    },
+    flow/.style={->, >=stealth, thick},
+    flow label/.style={font=\footnotesize, align=center, inner sep=3pt}
+  }
+
+  \pause
+
+  \begin{columns}[T,onlytextwidth]
+    \begin{column}{0.48\textwidth}
+      \centering
+      \textbf{Naive abstraction}\\
+      {\footnotesize Sequential}\par\medskip
+
+      \begin{tikzpicture}
+        \node[stage] (naive-abstraction) at (0,0) {Abstraction};
+        \node[stage] (naive-synthesis) at (0,-2.2) {Synthesis};
+
+        \draw[flow] (naive-abstraction.south)
+          -- node[flow label, right] {Full transition\\relation}
+          (naive-synthesis.north);
+      \end{tikzpicture}
+    \end{column}
+
+    \pause
+
+    \begin{column}{0.48\textwidth}
+      \centering
+      \textbf{Lazy abstraction}\\
+      {\footnotesize Request--response loop}\par\medskip
+
+      \begin{tikzpicture}
+        \node[stage] (lazy-abstraction) at (0,0) {Abstraction};
+        \node[stage] (lazy-synthesis) at (0,-2.2) {Synthesis};
+
+        \draw[flow] ([xshift=-6mm]lazy-synthesis.north)
+          -- node[flow label, left] {Request\\transitions}
+          ([xshift=-6mm]lazy-abstraction.south);
+
+        \draw[flow] ([xshift=6mm]lazy-abstraction.south)
+          -- node[flow label, right] {Return\\transitions}
+          ([xshift=6mm]lazy-synthesis.north);
+      \end{tikzpicture}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{The Leaderboard}{}
+  \centering
+
+
+  \begin{tabular}{l c c c c}
+    \toprule
+    \multirow{2}{*}{\textbf{Method}} & \multirow{2}{*}{\textbf{$N \uparrow$}} & \multirow{2}{*}{\textbf{Peak RSS (MB) $\downarrow$}} & \multicolumn{2}{c}{\textbf{Time (s) $\downarrow$}}\\
+     & & & Abstract & Synthesis \\
+    \midrule
+    Naive (Baseline) & $5$ & $4270.179$ & $12.975$ & $0.032$ \\
+    \addlinespace
+    \pause
+    \textbf{+ Lazy Abstraction} & $6$ & $7.008$ & $1.0638 \times 10^{-5}$ & $12.588$ \\
+    \bottomrule
+  \end{tabular}
+
+  \vspace{0.5cm}
+
+  \pause 
+  {\color{red}For reference, memory footprint dropped by around $872.89$ times on $N=5$.}
+\end{frame}
+
+\begin{frame}{Optimization Techniques}{Parallel Workload}
+
+  \pause
+  For each pair $(\xi,\sigma)\in \Xi \times \Sigma$, the computation of $g(\xi,\sigma)$
+  is independent of the other pairs: the function $g$ \textbf{is pure}.
+  \pause
+  
+  \vspace{0.5cm}
+  For predecessor computation $\mathsf{Pre}\left(R_k\right)$ on iteration $k$, checking whether $\varnothing \neq g(\xi,\sigma)\subset R_k$
+  can be split across multiple batches.
+  \pause
+
+  \vspace{0.5cm}
+  The workload is ``embarassingly parallel''.
+  \pause
+
+  \begin{block}{Heuristic Idea}
+    Invoke parallelism and/or multithreading.
+  \end{block}
+
+\end{frame}
+
+\begin{frame}{Optimization Techniques}{Parallel Workload}
+  \pause
+
+  Multithreading on C++ can be done by a well-established and mature interface, namely \texttt{std::thread}.
+  However, we can exploit our hardware even further\ldots
+  \pause
+
+  \vspace{0.5cm}
+  General-purpose registers do not exceed 64 bits in terms of size. However,
+  modern CPUs usually contain special registers that are 128-, 256-, 512- or 
+  even 1024-bit long, called \textbf{vector registers}.
+  \pause
+
+  \vspace{0.5cm}
+  The power lies in the fact that operations on these registes execute \textbf{in one cycle}.
+  
+\end{frame}
+
+\begin{frame}{Optimization Techniques}{Parallel Workload}
+
+  \pause
+
+  \begin{block}{Heuristic Idea}
+    Stack multiple data contiguously inside vector registers, and compute up to 16 operations 
+    in one cycle.
+  \end{block}
+
+  \vspace{0.5cm}
+  \pause
+
+  This is the principle of \textbf{SIMD: Single Instruction, Multiple Data}. 
+  \pause
+
+  \vspace{0.5cm}
+  Assembly instructions that invoke SIMD are usually platform dependent. Luckily, 
+  this ABI is abstracted by well-established open-source framework: \textbf{OpenMP}.
+  
+\end{frame}
+
+
+\begin{frame}{The Leaderboard}{}
+  \centering
+
+
+  \begin{tabular}{l c c c c}
+    \toprule
+    \multirow{2}{*}{\textbf{Method}} & \multirow{2}{*}{\textbf{$N \uparrow$}} & \multirow{2}{*}{\textbf{Peak RSS (MB) $\downarrow$}} & \multicolumn{2}{c}{\textbf{Time (s) $\downarrow$}}\\
+     & & & Abstract & Synthesis \\
+    \midrule
+    Naive (Baseline) & $5$ & $4270.179$ & $12.975$ & $0.032$ \\
+    + Lazy Abstraction & $6$ & $7.008$ & $1.0638 \times 10^{-5}$ & $12.588$ \\
+    \addlinespace
+    \pause
+    \textbf{+ Multithreading (22)} & $7$ & $61.62$ & $1.626 \times 10^{-5}$ & $136.785$ \\
+    \textbf{+ SIMD} & $7$ & $60.636$ & $1.135 \times 10^{-5}$ & $72.548$ \\
+    \bottomrule
+  \end{tabular}
+
+  \vspace{0.5cm}
+
+  \pause 
+  {\color{red}For reference.}
+\end{frame}
+
+
+\begin{frame}[allowframebreaks]{References}
+  \bibliographystyle{plainnat}
+  \bibliography{references}
 \end{frame}
 
 

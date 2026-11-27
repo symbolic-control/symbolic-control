@@ -10,6 +10,9 @@ LTO ?= 0
 NATIVE ?= 0
 OPENMP ?= 0
 AUTOVEC ?= 1
+CUDA ?= 0
+CUDA_ARCH ?= 80
+NVCC ?= nvcc
 THREAD_FLAGS ?= -pthread
 
 CPPFLAGS ?=
@@ -28,6 +31,11 @@ endif
 
 # Keep configurations in separate output directories for benchmarking.
 BUILD_PROFILE := O$(OPT_LEVEL)$(if $(filter 1,$(LTO)),-lto)$(if $(filter 1,$(NATIVE)),-native)$(if $(filter 1,$(OPENMP)),-openmp)$(if $(filter 0,$(AUTOVEC)),-no-autovec)
+ifeq ($(CUDA),1)
+BUILD_PROFILE := $(BUILD_PROFILE)-cuda-sm$(CUDA_ARCH)
+THERMAL_CUDA_CPPFLAGS := -DSYMBOLIC_THERMAL_CUDA
+CUDA_HOME ?= $(abspath $(dir $(shell command -v $(NVCC)))/..)
+endif
 BUILD_DIR := $(if $(filter O2,$(BUILD_PROFILE)),build,build/$(BUILD_PROFILE))
 OBJ_DIR := $(BUILD_DIR)/obj
 BIN_DIR := $(BUILD_DIR)/bin
@@ -79,19 +87,36 @@ $(OBJ_DIR)/apps/thermal/stencil_simd.o: private SIMD_KERNEL_FLAGS := -fopenmp-si
 
 $(OBJ_DIR)/%.o: %.cpp Makefile
 	mkdir -p $(@D)
-	$(CXX) $(CPPFLAGS) -Iinclude $(CXXFLAGS) $(PERFORMANCE_FLAGS) $(OPENMP_FLAGS) $(THREAD_FLAGS) $(SIMD_KERNEL_FLAGS) -std=c++20 -MMD -MP -c $< -o $@
+	$(CXX) $(CPPFLAGS) $(THERMAL_CUDA_CPPFLAGS) -Iinclude $(CXXFLAGS) $(PERFORMANCE_FLAGS) $(OPENMP_FLAGS) $(THREAD_FLAGS) $(SIMD_KERNEL_FLAGS) -std=c++20 -MMD -MP -c $< -o $@
 
 # Include each application's helper sources.
 define APP_RULE
 APP_OBJECTS += $(patsubst %.cpp,$(OBJ_DIR)/%.o,$(call rwildcard,apps/$(1)/,*.cpp))
 $(BIN_DIR)/$(1): $(patsubst %.cpp,$(OBJ_DIR)/%.o,$(call rwildcard,apps/$(1)/,*.cpp)) $(LIBRARY)
 	mkdir -p $$(@D)
-	$(CXX) $(CXXFLAGS) $(PERFORMANCE_FLAGS) $(OPENMP_FLAGS) $(THREAD_FLAGS) $(LDFLAGS) $$^ $(LDLIBS) -o $$@
+	$(CXX) $(CXXFLAGS) $(PERFORMANCE_FLAGS) $(OPENMP_FLAGS) $(THREAD_FLAGS) $(LDFLAGS) $$^ $$(LDLIBS) -o $$@
 endef
 
 $(foreach app,$(APPS),$(eval $(call APP_RULE,$(app))))
 
-$(BIN_DIR)/checks/integration/thermal_factored_check: $(addprefix $(OBJ_DIR)/apps/thermal/,stencil.o stencil_simd.o)
+ifeq ($(CUDA),1)
+CUDA_DEVICE_OBJ := $(OBJ_DIR)/apps/thermal/cuda/device.o
+$(CUDA_DEVICE_OBJ): apps/thermal/cuda/device.cu apps/thermal/cuda/device.hpp apps/thermal/cuda/predecessor.hpp Makefile
+	mkdir -p $(@D)
+	$(NVCC) -std=c++17 -O$(OPT_LEVEL) -arch=sm_$(CUDA_ARCH) --fmad=false --prec-div=true -c $< -o $@
+
+CUDA_TARGETS := $(BIN_DIR)/thermal $(BIN_DIR)/checks/integration/thermal_cuda_check
+$(CUDA_TARGETS): $(CUDA_DEVICE_OBJ)
+$(CUDA_TARGETS): private LDLIBS += -L$(CUDA_HOME)/lib64 -lcudart
+
+.PHONY: cuda-check
+cuda-check: $(BIN_DIR)/checks/integration/thermal_cuda_check $(BIN_DIR)/thermal
+	$<
+	$(BIN_DIR)/thermal --rooms 3 --solver cuda < /dev/null
+endif
+
+$(BIN_DIR)/checks/integration/thermal_factored_check: \
+	$(addprefix $(OBJ_DIR)/apps/thermal/,ring_simd.o stencil.o stencil_simd.o)
 $(CHECK_EXECUTABLES): $(BIN_DIR)/checks/%: $(OBJ_DIR)/tests/%.o $(LIBRARY)
 	mkdir -p $(@D)
 	$(CXX) $(CXXFLAGS) $(PERFORMANCE_FLAGS) $(OPENMP_FLAGS) $(THREAD_FLAGS) $(LDFLAGS) $(filter-out $(LIBRARY),$^) $(LIBRARY) $(LDLIBS) -o $@

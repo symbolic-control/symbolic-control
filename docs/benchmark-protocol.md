@@ -192,6 +192,26 @@ input and print the heater vector for a winning observation. The timing
 fields measure abstraction and synthesis. Use the same build, timing
 boundaries and external peak RSS measurement for both strategies.
 
+#### SIMD thermal enclosures
+
+The generic solver's optional SIMD kernel computes the outward-rounded lower
+and upper temperatures together in two double-precision lanes. It uses the
+same rounding steps as the scalar evaluator. The on-demand transition queries
+call the kernel during synthesis, including when the room count is the only
+input.
+
+```sh
+make -j4 AUTOVEC=0 apps
+thermal=build/O2-no-autovec/bin/thermal
+"$thermal" --rooms 5 --solver generic --threads 1
+"$thermal" --rooms 5 --solver generic --threads 1 --simd-enclosure
+```
+
+Compare synthesis time and verify that the winning domain and selected
+commands agree. Disabling automatic vectorization leaves the explicit vector
+operations available. To combine the enclosure kernel with OpenMP workers,
+use the same OpenMP build and worker count for both runs.
+
 #### Thermal observation I/O
 
 | CLI option | Input | Output | Factored observation memory |
@@ -319,3 +339,44 @@ build/bin/thermal --rooms 5 --solver generic --full-grid-pre
 
 Compare `synthesis_seconds` with the same room and worker counts. Short
 successor ranges and early rejections can give either mode a smaller time.
+
+#### CUDA on-demand thermal synthesis
+
+The optional CUDA backend solves the explicit thermal safety game on one
+NVIDIA GPU. A thread tests one current grid cell at a time and searches joint
+heater commands in the CPU order. It computes lower and upper successor
+coordinates on demand using binary64 outward rounding, rejects exits, and
+checks successor ranges against the current winning-set candidate. A warp
+packs its 32 membership decisions into one word of a second bitset. The host
+waits for each pass before testing convergence and exchanging the two bitsets.
+The converged command IDs are downloaded and recorded in the ordinary dense
+policy, which supports the same observation interface as the CPU solver.
+
+On an allocated A100 node, load the site's CUDA toolkit and C++20 host compiler.
+The Makefile builds CPU sources with the host compiler and the CUDA translation
+unit with nvcc in C++17 mode. CUDA_ARCH is the compute capability without a dot.
+Use CUDA_HOME to specify the toolkit root if necessary.
+
+```sh
+make -j4 CUDA=1 CUDA_ARCH=80 apps cuda-check
+thermal=build/O2-cuda-sm80/bin/thermal
+"$thermal" --rooms 6 --solver generic --threads 1
+"$thermal" --rooms 6 --solver cuda
+```
+
+The two runs use the same executable. Report abstraction_seconds,
+synthesis_seconds and total_seconds, winning_states, the GPU model and room
+count. GPU context initialization and the capacity check are charged to
+abstraction. Synthesis includes device allocation, initial upload, all
+fixed-point passes, blocking transfers, and construction of the host policy.
+The CPU thread-count flag is for CPU runs. The CUDA backend uses the current
+visible GPU; one job needs one GPU. It supports the homogeneous benchmark
+thermal ring, ten cells and three commands per room.
+
+For M = 10^N ordinary cells, the principal device allocations are two
+32-bit-word domain bitsets (4 bytes per 32 IDs each) and one dense command
+array with M+1 entries. The entry width is 1, 2 or 4 bytes according to
+3^N. Runtime overhead and per-thread workspace use additional GPU memory.
+Host peak RSS measures host memory only. cuda-check compares the CUDA policy
+cell by cell with the generic CPU policy on a three-room full target and a
+smaller target that needs multiple passes.
