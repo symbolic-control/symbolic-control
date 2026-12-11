@@ -1,6 +1,6 @@
-\documentclass[9pt, twoside]{extarticle}
+\documentclass[9pt, twocolumn]{extarticle}
 \input{math_commands.tex}
-
+\raggedbottom
 \usepackage{cite}
 \usepackage[OT1]{eulervm}
 \usepackage{bbm}
@@ -47,10 +47,12 @@
 \pagestyle{fancy}
 \renewcommand{\sectionmark}[1]{\markboth{\MakeUppercase{#1}}{}}
 \fancyhf{}
+\usepackage{multirow}
+
 
 \fancyhead[RO]{\leftmark}
 
-\fancyhead[LE]{Two Applications of Symbolic Control Theory for Non-Linear Systems}
+\fancyhead[LE]{A Generic, Scalable Framework for Symbolic Control Theory}
 
 \fancyfoot[C]{\thepage}
 
@@ -61,6 +63,46 @@
 \theoremstyle{remark}
 \newtheorem*{rem}{Remark}
 \newtheorem*{assumption}{Assumption}
+
+% \tikzset{
+%   fw box/.style={
+%     draw=fwAccent!65,
+%     fill=white,
+%     rounded corners=1pt,
+%     line width=0.5pt,
+%     align=center,
+%     minimum height=0.85cm,
+%     inner sep=5pt,
+%     font=\small
+%   },
+%   fw main/.style={
+%     fw box,
+%     fill=fwAccent!6,
+%     text=fwAccent
+%   },
+%   fw band/.style={
+%     draw=gray!30,
+%     fill=gray!8,
+%     rounded corners=1pt,
+%     minimum width=13.1cm,
+%     minimum height=1cm
+%   },
+%   fw arrow/.style={
+%     -{Latex[length=1.8mm,width=1.2mm]},
+%     draw=black!65,
+%     line width=0.55pt
+%   }
+% }
+
+\tikzset{
+    stage/.style={
+      draw, thick, rounded corners=3pt,
+      minimum width=28mm, minimum height=8mm,
+      font=\small
+    },
+    flow/.style={->, >=stealth, thick},
+    flow label/.style={font=\footnotesize, align=center, inner sep=3pt}
+  }
 
 
 \usepackage{titlesec}
@@ -129,7 +171,8 @@
 \begin{center}
     {\fontsize{24}{30}\selectfont \bfseries\itshape Project Report \par}
     \vspace{0.8cm}
-    {\fontsize{20}{24}\selectfont\scshape Two Applications of Symbolic Control Theory \\ for Non-Linear Systems \par}
+    {\fontsize{20}{24}\selectfont\scshape A Generic, Scalable Framework for Symbolic Control Theory \\
+    \par}
     
     \vspace{2.5cm}
     
@@ -169,343 +212,353 @@
 \end{titlepage}
 \setcounter{page}{1}
 
-\begin{multicols}{2}
+% \begin{multicols}{2}
 
-\section{Description of the Model and Theoretical Framework}
-\label{sec:theory}
+% \section{Description of the Model and Theoretical Framework}
+% \label{sec:theory}
 
-\lettrine[lines=3, findent=2pt]{S}{ymbolic} control offers a formal methodology 
-to synthesize controllers for complex, non-linear dynamic systems 
-evolving in continuous state and command spaces, while also accounting 
-for potential bounded perturbations. As presented 
-by \citet{girard2024approches}, the core strength of this 
-framework lies in the fact that it is ``correct-by-construction'', 
-\emph{i.e.} control on the abstract discretization of the continuous 
-space guarantees safety and/or reachability conditions dictated by 
-the underlying task, a concrete manifestation of the fundamental 
-theorem of symbolic control. Bridging the gap between continuous 
-media and discrete computational logic is not one monolithic process, 
-but is achieved thanks to three fundamental pillars: 
-\textbf{symbolic abstraction}, \textbf{controller synthesis} and 
-\textbf{concretization}.
+% \lettrine[lines=3, findent=2pt]{S}{ymbolic} control offers a formal methodology 
+% to synthesize controllers for complex, non-linear dynamic systems 
+% evolving in continuous state and command spaces, while also accounting 
+% for potential bounded perturbations. As presented 
+% by \citet{girard2024approches}, the core strength of this 
+% framework lies in the fact that it is ``correct-by-construction'', 
+% \emph{i.e.} control on the abstract discretization of the continuous 
+% space guarantees safety and/or reachability conditions dictated by 
+% the underlying task, a concrete manifestation of the fundamental 
+% theorem of symbolic control. Bridging the gap between continuous 
+% media and discrete computational logic is not one monolithic process, 
+% but is achieved thanks to three fundamental pillars: 
+% \textbf{symbolic abstraction}, \textbf{controller synthesis} and 
+% \textbf{concretization}.
 
-As stated in the aforementioned paper, we are interested in 
-dynamic non-linear systems evolving in discrete time, \emph{i.e.} 
-the evolution of the state of the system can be described as a 
-sequence of states $\left(\mathbold{x}(t)\right)_{t \in \mathbb{N}}$. 
-Subsequent terms are hence obtained using the formula:
-\begin{equation}
-\label{eq:continuous_dynamic_system}
-\forall t\in\mathbb{N},\quad \mathbold{x}(t+1) = f\left(\mathbold{x}(t), \mathbold{u}(t), \mathbold{w}(t)\right)
-\end{equation}
-such that $\mathbold{x}$, $\mathbold{u}$ and $\mathbold{w}$ are 
-respectively sequences in $\sX\subset \mathbb{R}^{n_X}$, $\sU\subset \mathbb{R}^{n_U}$ 
-and $\sW\subset \mathbb{R}^{n_W}$ encapsulating, at each timestamp, 
-information about the state of the system, the command to 
-issue, and the perturbation to which the system is subject. 
-Throughout the whole study, $\sX$, $\sU$ and $\sW$ are 
-assumed to be compact subsets of their respective 
-higher-dimensional spaces. Furthermore, $\sX$ and $\sW$ 
-are Cartesian products of segments. That is, there exist 
-vectors $\underline{\mathbold{x}}, \overline{\mathbold{x}} \in \mathbb{R}^{n_X}$ and $\underline{\mathbold{w}}, \overline{\mathbold{w}} \in \mathbb{R}^{n_W}$ such that:
-\[\sX = \left[\underline{\mathbold{x}}, \overline{\mathbold{x}}\right]=\prod_{i=1}^{n_X}\left[\underline{\evx}_i, \overline{\evx}_i\right],\quad\quad \sW = \left[\underline{\mathbold{w}}, \overline{\mathbold{w}}\right]=\prod_{i=1}^{n_W}\left[\underline{\evw}_i, \overline{\evw}_i\right].\]
-Finally, $\sU$ is assumed to be a finite set of commands 
-$\left\{\mathbold{u}^{(i)}\right\}_{1\leq i \leq \ell}$.
-Unless specified otherwise, we will use these notations 
-consistently across the whole report.
+% As stated in the aforementioned paper, we are interested in 
+% dynamic non-linear systems evolving in discrete time, \emph{i.e.} 
+% the evolution of the state of the system can be described as a 
+% sequence of states $\left(\mathbold{x}(t)\right)_{t \in \mathbb{N}}$. 
+% Subsequent terms are hence obtained using the formula:
+% \begin{equation}
+% \label{eq:continuous_dynamic_system}
+% \forall t\in\mathbb{N},\quad \mathbold{x}(t+1) = f\left(\mathbold{x}(t), \mathbold{u}(t), \mathbold{w}(t)\right)
+% \end{equation}
+% such that $\mathbold{x}$, $\mathbold{u}$ and $\mathbold{w}$ are 
+% respectively sequences in $\sX\subset \mathbb{R}^{n_X}$, $\sU\subset \mathbb{R}^{n_U}$ 
+% and $\sW\subset \mathbb{R}^{n_W}$ encapsulating, at each timestamp, 
+% information about the state of the system, the command to 
+% issue, and the perturbation to which the system is subject. 
+% Throughout the whole study, $\sX$, $\sU$ and $\sW$ are 
+% assumed to be compact subsets of their respective 
+% higher-dimensional spaces. Furthermore, $\sX$ and $\sW$ 
+% are Cartesian products of segments. That is, there exist 
+% vectors $\underline{\mathbold{x}}, \overline{\mathbold{x}} \in \mathbb{R}^{n_X}$ and $\underline{\mathbold{w}}, \overline{\mathbold{w}} \in \mathbb{R}^{n_W}$ such that:
+% \[\sX = \left[\underline{\mathbold{x}}, \overline{\mathbold{x}}\right]=\prod_{i=1}^{n_X}\left[\underline{\evx}_i, \overline{\evx}_i\right],\quad\quad \sW = \left[\underline{\mathbold{w}}, \overline{\mathbold{w}}\right]=\prod_{i=1}^{n_W}\left[\underline{\evw}_i, \overline{\evw}_i\right].\]
+% Finally, $\sU$ is assumed to be a finite set of commands 
+% $\left\{\mathbold{u}^{(i)}\right\}_{1\leq i \leq \ell}$.
+% Unless specified otherwise, we will use these notations 
+% consistently across the whole report.
 
-\subsection{Phase 1: Symbolic Abstraction}
+% \subsection{Phase 1: Symbolic Abstraction}
 
-Since computations cannot handle continuous variation across 
-the state space, the first step consists of discretizing the 
-latter into a finite partition. Formally, this corresponds 
-to any finite family $\left(\sX_i\right)_{1\leq i\leq m}$ of 
-subsets of $\sX$ satisfying:
-\begin{itemize}
-\item $\sX = \bigcup_{1\leq i\leq m} \sX_i$.
-\item $\forall i,j\in \{1,\cdots,m\},\quad i\neq j\Longrightarrow \sX_i \cap \sX_j = \varnothing$.
-\end{itemize}   
+% Since computations cannot handle continuous variation across 
+% the state space, the first step consists of discretizing the 
+% latter into a finite partition. Formally, this corresponds 
+% to any finite family $\left(\sX_i\right)_{1\leq i\leq m}$ of 
+% subsets of $\sX$ satisfying:
+% \begin{itemize}
+% \item $\sX = \bigcup_{1\leq i\leq m} \sX_i$.
+% \item $\forall i,j\in \{1,\cdots,m\},\quad i\neq j\Longrightarrow \sX_i \cap \sX_j = \varnothing$.
+% \end{itemize}   
 
-Furthermore, we adopt the convention $\sX_0 = \mathbb{R}^{n_X}\setminus \sX$. 
-Therefore, for any $\mathbold{x}\in \mathbb{R}^{n_X}$, there exists one 
-and only one index $\xi \in \Xi = \left\{0,\cdots,m\right\}$ such that 
-$\mathbold{x}\in \sX_{\xi}$. The map 
-$q:\mathbb{R}^{n_X}\longrightarrow \Xi, \mathbold{x}\longmapsto \xi$ 
-is thus well defined and called the \textbf{abstraction interface}. 
-$m$ is thus a parameter that determines ``how coarse or fine'' the 
-abstraction process is; the value of $m$ dictates the 
-trade-off between the accuracy of the discrete model in 
-replicating the continuous physical medium (for bigger values of $m$) 
-and computational cost (which would be typically low for smaller values).   
+% Furthermore, we adopt the convention $\sX_0 = \mathbb{R}^{n_X}\setminus \sX$. 
+% Therefore, for any $\mathbold{x}\in \mathbb{R}^{n_X}$, there exists one 
+% and only one index $\xi \in \Xi = \left\{0,\cdots,m\right\}$ such that 
+% $\mathbold{x}\in \sX_{\xi}$. The map 
+% $q:\mathbb{R}^{n_X}\longrightarrow \Xi, \mathbold{x}\longmapsto \xi$ 
+% is thus well defined and called the \textbf{abstraction interface}. 
+% $m$ is thus a parameter that determines ``how coarse or fine'' the 
+% abstraction process is; the value of $m$ dictates the 
+% trade-off between the accuracy of the discrete model in 
+% replicating the continuous physical medium (for bigger values of $m$) 
+% and computational cost (which would be typically low for smaller values).   
 
-Analogously, each index $\sigma \in \Sigma = \left\{1,\cdots, \ell\right\}$ 
-can be mapped to a unique command $\mathbold{u}_\sigma$ via 
-a map $p:\Sigma \longrightarrow \sU$ called the \textbf{concretization interface}.
-The elements of $\Xi$ and $\Sigma$ are respectively called 
-\textbf{symbolic states} and \textbf{symbolic commands}.
-A sequence $\mathcal{T} = \left(\xi_t\right)_{t\in\mathbb{N}}$ of 
-symbolic states is called \textbf{a trajectory}.
+% Analogously, each index $\sigma \in \Sigma = \left\{1,\cdots, \ell\right\}$ 
+% can be mapped to a unique command $\mathbold{u}_\sigma$ via 
+% a map $p:\Sigma \longrightarrow \sU$ called the \textbf{concretization interface}.
+% The elements of $\Xi$ and $\Sigma$ are respectively called 
+% \textbf{symbolic states} and \textbf{symbolic commands}.
+% A sequence $\mathcal{T} = \left(\xi_t\right)_{t\in\mathbb{N}}$ of 
+% symbolic states is called \textbf{a trajectory}.
 
-Given this new 
-perspective of the original system, the next task is to express 
-the evolution of the system in this discretized space. A 
-relationship providing the evolution of the system in 
-discrete states and commands should be as faithful as 
-possible to the continuous version. This is achieved via 
-the following approach:
-\begin{itemize}
-    \item First, given a symbolic state $\xi$ and a symbolic 
-    command $\sigma$, we consider the set of all the possible 
-    ``candidate next states'', 
-    that is the set
-    \[f\left(\mathrm{cl}\left(\sX_\xi\right), \mathbold{u}_\sigma, \sW\right) = \big\{f\left(\mathbold{x}, \mathbold{u}_{\sigma}, \mathbold{w}\right)\mid \mathbold{x} \in \mathrm{cl}\left(\sX_\xi\right), \mathbold{w}\in \sW\big\},\]
-    where $\mathrm{cl}(\cdot)$ denotes the (topological) 
-    closure of a set. Apart from trivial cases, the explicit 
-    computation of this set is not possible in reasonable time. 
-    This is why we instead resort to an \textbf{over-approximation}; 
-    the main bottleneck of the study is thus to choose a set 
-    $\sY_{\xi, \sigma}$ that contains 
-    $f\left(\mathrm{cl}\left(\sX_\xi\right), \mathbold{u}_\sigma, \sW\right)$ 
-    without being a crude upper bound.
-    \item Once a choice of the set $\sY_{\xi, \sigma}$ is made, 
-    a symbolic version of \cref{eq:continuous_dynamic_system} expressed 
-    using the function $f$ can be established via the multivalued 
-    function $g:\Xi\times \Sigma \longrightarrow \mathcal{P}\left(\Xi\right)$:
-    \begin{equation}
-    \label{eq:symbolic_evol}
-    \forall (\xi,\sigma)\in \Xi\times \Sigma,\quad g(\xi, \sigma) = \left\{\eta\in \Xi\mid \sY_{\xi,\sigma} \cap \mathrm{cl}\left(\sX_\eta\right)\neq \varnothing\right\}.
-    \end{equation}
-\end{itemize}
+% Given this new 
+% perspective of the original system, the next task is to express 
+% the evolution of the system in this discretized space. A 
+% relationship providing the evolution of the system in 
+% discrete states and commands should be as faithful as 
+% possible to the continuous version. This is achieved via 
+% the following approach:
+% \begin{itemize}
+%     \item First, given a symbolic state $\xi$ and a symbolic 
+%     command $\sigma$, we consider the set of all the possible 
+%     ``candidate next states'', 
+%     that is the set
+%     \[f\left(\mathrm{cl}\left(\sX_\xi\right), \mathbold{u}_\sigma, \sW\right) = \big\{f\left(\mathbold{x}, \mathbold{u}_{\sigma}, \mathbold{w}\right)\mid \mathbold{x} \in \mathrm{cl}\left(\sX_\xi\right), \mathbold{w}\in \sW\big\},\]
+%     where $\mathrm{cl}(\cdot)$ denotes the (topological) 
+%     closure of a set. Apart from trivial cases, the explicit 
+%     computation of this set is not possible in reasonable time. 
+%     This is why we instead resort to an \textbf{over-approximation}; 
+%     the main bottleneck of the study is thus to choose a set 
+%     $\sY_{\xi, \sigma}$ that contains 
+%     $f\left(\mathrm{cl}\left(\sX_\xi\right), \mathbold{u}_\sigma, \sW\right)$ 
+%     without being a crude upper bound.
+%     \item Once a choice of the set $\sY_{\xi, \sigma}$ is made, 
+%     a symbolic version of \cref{eq:continuous_dynamic_system} expressed 
+%     using the function $f$ can be established via the multivalued 
+%     function $g:\Xi\times \Sigma \longrightarrow \mathcal{P}\left(\Xi\right)$:
+%     \begin{equation}
+%     \label{eq:symbolic_evol}
+%     \forall (\xi,\sigma)\in \Xi\times \Sigma,\quad g(\xi, \sigma) = \left\{\eta\in \Xi\mid \sY_{\xi,\sigma} \cap \mathrm{cl}\left(\sX_\eta\right)\neq \varnothing\right\}.
+%     \end{equation}
+% \end{itemize}
 
-\subsection{Phase 2: Controller Synthesis}
+% \subsection{Phase 2: Controller Synthesis}
 
-Given the symbolic abstraction of the previous phase, this process 
-aims at generating a controller capable of tuning the dynamic 
-system based on the symbolic evolution described in \cref{eq:symbolic_evol}.
+% Given the symbolic abstraction of the previous phase, this process 
+% aims at generating a controller capable of tuning the dynamic 
+% system based on the symbolic evolution described in \cref{eq:symbolic_evol}.
 
-A \textbf{symbolic controller in closed loop} is defined using two functions $h_1$ and $h_2$ and an initial condition $\psi(-1) = \psi_\text{init}$ satisfying
-\begin{equation}
-\label{eq:control}
-\forall t\in \mathbb{N},\quad \begin{cases}
-\psi(t) = h_1\left(\psi(t-1), \xi(t)\right),\\
-\sigma(t) = h_2\left(\psi(t), \xi(t)\right)
-\end{cases}
-\end{equation}
-such that $\psi\in \Psi^{\mathbb{N}}$ is a symbolic internal variable of 
-the controller ($\left\vert{}\Psi\right\vert{} < +\infty$). 
-If there is no risk of ambiguity, we simply call it ``a controller''. We can hence use a controller to generate a symbolic trajectory for 
-the system once it is well-defined.
+% A \textbf{symbolic controller in closed loop} is defined using two functions $h_1$ and $h_2$ and an initial condition $\psi(-1) = \psi_\text{init}$ satisfying
+% \begin{equation}
+% \label{eq:control}
+% \forall t\in \mathbb{N},\quad \begin{cases}
+% \psi(t) = h_1\left(\psi(t-1), \xi(t)\right),\\
+% \sigma(t) = h_2\left(\psi(t), \xi(t)\right)
+% \end{cases}
+% \end{equation}
+% such that $\psi\in \Psi^{\mathbb{N}}$ is a symbolic internal variable of 
+% the controller ($\left\vert{}\Psi\right\vert{} < +\infty$). 
+% If there is no risk of ambiguity, we simply call it ``a controller''. We can hence use a controller to generate a symbolic trajectory for 
+% the system once it is well-defined.
 
-The expression above \emph{a priori} insinuates that the internal state 
-of the controller ``remembers'' previous states and acts, not only based 
-on the current state, but also on its antecedents. 
-Such is called a \textbf{dynamic controller}, as opposed to a 
-controller that can be expressed as 
-$\sigma(t) = h\left(\xi(t)\right)$ called 
-\textbf{static}.
+% The expression above \emph{a priori} insinuates that the internal state 
+% of the controller ``remembers'' previous states and acts, not only based 
+% on the current state, but also on its antecedents. 
+% Such is called a \textbf{dynamic controller}, as opposed to a 
+% controller that can be expressed as 
+% $\sigma(t) = h\left(\xi(t)\right)$ called 
+% \textbf{static}.
 
-Now given a symbolic controller for a symbolic system described by 
-\cref{eq:symbolic_evol} and an initial state $\xi_0$, we 
-define $\mathcal{T}_\text{symb}\left(\xi_0\right)$ to be the set of all 
-trajectories that start at $\xi_0$ generated by the relationship 
-\cref{eq:symbolic_evol}. Formally,
-\begin{align*}
-    \mathcal{T}_\text{symb}\left(\xi_0\right) :=
-\big\{\xi\in \Xi^{\mathbb{N}}&\mid
-\xi(0) = \xi_0,\\
-&\forall t\in\mathbb{N},\quad \xi(t+1) \in g\left(\xi(t),\sigma(t)\right)\big\}
-\end{align*}
+% Now given a symbolic controller for a symbolic system described by 
+% \cref{eq:symbolic_evol} and an initial state $\xi_0$, we 
+% define $\mathcal{T}_\text{symb}\left(\xi_0\right)$ to be the set of all 
+% trajectories that start at $\xi_0$ generated by the relationship 
+% \cref{eq:symbolic_evol}. Formally,
+% \begin{align*}
+%     \mathcal{T}_\text{symb}\left(\xi_0\right) :=
+% \big\{\xi\in \Xi^{\mathbb{N}}&\mid
+% \xi(0) = \xi_0,\\
+% &\forall t\in\mathbb{N},\quad \xi(t+1) \in g\left(\xi(t),\sigma(t)\right)\big\}
+% \end{align*}
 
-while at each time $t\in\mathbb{N}$, $\sigma(t)$ is defined thanks to \cref{eq:control}.
+% while at each time $t\in\mathbb{N}$, $\sigma(t)$ is defined thanks to \cref{eq:control}.
 
-We expect from a controller a few properties. Remarkably, we expect 
-\textbf{safety} and \textbf{reachability}.
-For these two specifications, it is not necessary for the controller 
-``to have memory''. Hence, without loss of generality, we assume
-the controllers in \cref{sec:safe} and \cref{sec:reach}
-to be static.
+% We expect from a controller a few properties. Remarkably, we expect 
+% \textbf{safety} and \textbf{reachability}.
+% For these two specifications, it is not necessary for the controller 
+% ``to have memory''. Hence, without loss of generality, we assume
+% the controllers in \cref{sec:safe} and \cref{sec:reach}
+% to be static.
 
-\subsubsection{Safety}
-\label{sec:safe}
-The \textbf{safety property} 
-is satisfied by a set of trajectories if every trajectory 
-in it stays in a desired set of states $Q_s\subseteq \Xi$. 
-Hence, we define the \textbf{safety specification} $\mathcal{S}$ 
-as the set of all trajectories satisfying safety with respect 
-to a given set $Q_s\subset \Xi$, \emph{i.e.}
-\[\mathcal{S} = \left\{\xi\in \Xi^{\mathbb{N}}\mid \forall t\in\mathbb{N},\quad \xi(t)\in Q_s\right\}.\]
-The goal from this section is to provide a maximum subset 
-$R^*$ of $Q_s$ such that starting at any state of $R^*$ 
-safeguards that the subsequent trajectory is safe. 
-In other words, we want to find the \textbf{safety domain} $R^*$ 
-defined to be \textbf{the maximal subset $R$ of $Q_s$ (in the sense of inclusion) such that }
-$\forall \xi \in R,\quad \mathcal{T}_\text{symb}(\xi)\subseteq \mathcal{S}$.
+% \subsubsection{Safety}
+% \label{sec:safe}
+% The \textbf{safety property} 
+% is satisfied by a set of trajectories if every trajectory 
+% in it stays in a desired set of states $Q_s\subseteq \Xi$. 
+% Hence, we define the \textbf{safety specification} $\mathcal{S}$ 
+% as the set of all trajectories satisfying safety with respect 
+% to a given set $Q_s\subset \Xi$, \emph{i.e.}
+% \[\mathcal{S} = \left\{\xi\in \Xi^{\mathbb{N}}\mid \forall t\in\mathbb{N},\quad \xi(t)\in Q_s\right\}.\]
+% The goal from this section is to provide a maximum subset 
+% $R^*$ of $Q_s$ such that starting at any state of $R^*$ 
+% safeguards that the subsequent trajectory is safe. 
+% In other words, we want to find the \textbf{safety domain} $R^*$ 
+% defined to be \textbf{the maximal subset $R$ of $Q_s$ (in the sense of inclusion) such that }
+% $\forall \xi \in R,\quad \mathcal{T}_\text{symb}(\xi)\subseteq \mathcal{S}$.
 
-The construction of the safety domain is done iteratively
-by taking the intersection between $Q_s$ and the set
-of the states via which the current iteration of the safety domain is reachable.
-Such set is called the \textbf{predecessor} and is defined as
-an operator $\mathsf{Pre}:\mathcal{P}(\Xi)\longrightarrow \mathcal{P}(\Xi)$
-such that
-\[\forall R\subseteq \Xi,\quad \mathsf{Pre}(R) = \left\{\xi \in \Xi\mid \exists \sigma \in \Sigma/ \quad \varnothing \neq g(\xi,\sigma)\subseteq R\right\}.\]
+% The construction of the safety domain is done iteratively
+% by taking the intersection between $Q_s$ and the set
+% of the states via which the current iteration of the safety domain is reachable.
+% Such set is called the \textbf{predecessor} and is defined as
+% an operator $\mathsf{Pre}:\mathcal{P}(\Xi)\longrightarrow \mathcal{P}(\Xi)$
+% such that
+% \[\forall R\subseteq \Xi,\quad \mathsf{Pre}(R) = \left\{\xi \in \Xi\mid \exists \sigma \in \Sigma/ \quad \varnothing \neq g(\xi,\sigma)\subseteq R\right\}.\]
 
-The procedure for computing the maximal safety domain $R^*$ is summarized in the following algorithm:
+% The procedure for computing the maximal safety domain $R^*$ is summarized in the following algorithm:
 
-\begin{algorithm}[H]
-    \caption{Synthesis of the domain $R^*$ of safety controllers}
-    \label{alg:safety_dom}
-    \KwIn{$Q_s \subseteq \Xi$}
-    $R \gets Q_s$\;
+% \begin{algorithm}[H]
+%     \caption{Synthesis of the domain $R^*$ of safety controllers}
+%     \label{alg:safety_dom}
+%     \KwIn{$Q_s \subseteq \Xi$}
+%     $R \gets Q_s$\;
 
-    \While{\textbf{true}}{
-        $R_{\text{copy}} \gets R$\;
-        $R \gets Q_s \cap \mathsf{Pre}(R)$\;
-        \If{$R_{\emph{copy}} = R$}{
-            \textbf{break}\;
-        }
-    }
-    \KwOut{$R^* = R$}
-\end{algorithm}
+%     \While{\textbf{true}}{
+%         $R_{\text{copy}} \gets R$\;
+%         $R \gets Q_s \cap \mathsf{Pre}(R)$\;
+%         \If{$R_{\emph{copy}} = R$}{
+%             \textbf{break}\;
+%         }
+%     }
+%     \KwOut{$R^* = R$}
+% \end{algorithm}
 
-This algorithm finds a fixed point of the map $\mathcal{F} = Q_s \cap \mathsf{Pre}(\cdot)$
-using the sequence $R_0 = Q_s$, $\forall k\in\mathbb{N},\quad R_{k+1} = \mathcal{F}\left(R_k\right)$.
-By the decreasingness of $\left(R_k\right)_{k\in\mathbb{N}}$ and the finiteness of $\Xi$, a limit is eventually
-reached in a finite number of iterations, guaranteeing maximality and the fixed-point 
-property.
+% This algorithm finds a fixed point of the map $\mathcal{F} = Q_s \cap \mathsf{Pre}(\cdot)$
+% using the sequence $R_0 = Q_s$, $\forall k\in\mathbb{N},\quad R_{k+1} = \mathcal{F}\left(R_k\right)$.
+% By the decreasingness of $\left(R_k\right)_{k\in\mathbb{N}}$ and the finiteness of $\Xi$, a limit is eventually
+% reached in a finite number of iterations, guaranteeing maximality and the fixed-point 
+% property.
 
-Remarkably, the set $R^*$ yields not one but a family of controllers;
-this idea can be made formal thanks to the map $H:R^*\longrightarrow \mathcal{P}(\Sigma)$
-defined as 
-\[\forall \xi \in R^*, \quad H(\xi) = \left\{\sigma \in \Sigma\mid \varnothing \neq g(\xi,\sigma)\subseteq R^*\right\}.\]
-Therefore, any map $h:\Xi\longrightarrow \Sigma$ satisfying 
-$\forall \xi\in R^*,\quad h(\xi)\in H(\xi)$
-is a safe controller. This allows us, \emph{inter alia}, to choose a safe controller 
-optimal for a specific metric, such as cost of command.
+% Remarkably, the set $R^*$ yields not one but a family of controllers;
+% this idea can be made formal thanks to the map $H:R^*\longrightarrow \mathcal{P}(\Sigma)$
+% defined as 
+% \[\forall \xi \in R^*, \quad H(\xi) = \left\{\sigma \in \Sigma\mid \varnothing \neq g(\xi,\sigma)\subseteq R^*\right\}.\]
+% Therefore, any map $h:\Xi\longrightarrow \Sigma$ satisfying 
+% $\forall \xi\in R^*,\quad h(\xi)\in H(\xi)$
+% is a safe controller. This allows us, \emph{inter alia}, to choose a safe controller 
+% optimal for a specific metric, such as cost of command.
 
 
 
-\subsubsection{Reachability}
-\label{sec:reach}
+% \subsubsection{Reachability}
+% \label{sec:reach}
 
-Analogously, the \textbf{reachability property} is satisfied once trajectories 
-dictated by a controller ultimately reach a desired set of symbolic states $Q_r\subseteq \Xi$.
-\emph{Idem}, we define the \textbf{reachability specification} $\mathcal{R}$ as the set of trajectories 
-that pass at least by one symbolic state in $Q_r$:
-\[\mathcal{R} = \left\{\xi\in \Xi^{\mathbb{N}}\mid \exists t\in \mathbb{N}/\quad \xi(t)\in Q_r\right\}.\]
-Our goal is hence to find the \textbf{reachability domain} $R^\dagger$,
-the maximal set of symbolic states from which there exists a control strategy guaranteeing that every possible trajectory eventually reaches the target set \(Q_r\). 
-That is, $R^\dagger$ \textbf{is the maximal 
-set that contains $Q_r$ such that} $\forall \xi \in R^\dagger,\quad \mathcal{T}_\text{symb}(\xi)\subseteq \mathcal{R}$.
-This set is computed in the following way:
+% Analogously, the \textbf{reachability property} is satisfied once trajectories 
+% dictated by a controller ultimately reach a desired set of symbolic states $Q_r\subseteq \Xi$.
+% \emph{Idem}, we define the \textbf{reachability specification} $\mathcal{R}$ as the set of trajectories 
+% that pass at least by one symbolic state in $Q_r$:
+% \[\mathcal{R} = \left\{\xi\in \Xi^{\mathbb{N}}\mid \exists t\in \mathbb{N}/\quad \xi(t)\in Q_r\right\}.\]
+% Our goal is hence to find the \textbf{reachability domain} $R^\dagger$,
+% the maximal set of symbolic states from which there exists a control strategy guaranteeing that every possible trajectory eventually reaches the target set \(Q_r\). 
+% That is, $R^\dagger$ \textbf{is the maximal 
+% set that contains $Q_r$ such that} $\forall \xi \in R^\dagger,\quad \mathcal{T}_\text{symb}(\xi)\subseteq \mathcal{R}$.
+% This set is computed in the following way:
 
-\begin{algorithm}[H]
-    \caption{Synthesis of the domain $R^\dagger$ of reachability controllers}
-    \label{alg:reach_dom}
-    \KwIn{$Q_r \subseteq \Xi$}
-    $R \gets Q_r$\;
+% \begin{algorithm}[H]
+%     \caption{Synthesis of the domain $R^\dagger$ of reachability controllers}
+%     \label{alg:reach_dom}
+%     \KwIn{$Q_r \subseteq \Xi$}
+%     $R \gets Q_r$\;
 
-    \While{\textbf{true}}{
-        $R_{\text{copy}} \gets R$\;
-        $R \gets Q_r \cup \mathsf{Pre}(R)$\;
-        \If{$R_{\emph{copy}} = R$}{
-            \textbf{break}\;
-        }
-    }
-    \KwOut{$R^\dagger = R$}
-\end{algorithm}
+%     \While{\textbf{true}}{
+%         $R_{\text{copy}} \gets R$\;
+%         $R \gets Q_r \cup \mathsf{Pre}(R)$\;
+%         \If{$R_{\emph{copy}} = R$}{
+%             \textbf{break}\;
+%         }
+%     }
+%     \KwOut{$R^\dagger = R$}
+% \end{algorithm}
 
-\subsubsection{Dynamic Controllers via Automaton-Based Specifications}
+% \subsubsection{Dynamic Controllers via Automaton-Based Specifications}
 
-Safety and reachability specifications constitute the backbone of static controllers.
-However, some specifications may be too complex, requiring a dynamic controller, as 
-expressed by \cref{eq:control}. This dynamic behavior can be formalized using 
-\textbf{Finite State Automata} (FSA).
+% Safety and reachability specifications constitute the backbone of static controllers.
+% However, some specifications may be too complex, requiring a dynamic controller, as 
+% expressed by \cref{eq:control}. This dynamic behavior can be formalized using 
+% \textbf{Finite State Automata} (FSA).
 
-Let $L$ be a finite set of labels.
-An FSA $\mathcal{A}$ is a quintuple $\left(\Psi, \psi_\text{init}, \Psi_f, L, \delta\right)$
-satisfying:
-\begin{itemize}
-    \item $\Psi$ is a finite set of states.
-    \item $\psi_\text{init}\in \Psi$ is the initial state.
-    \item $\Psi_f\subseteq \Psi$ is the set of final (or accepting) states.
-    \item $\delta:\Psi \times L \longrightarrow \Psi$ is the transition function.
-\end{itemize}
+% Let $L$ be a finite set of labels.
+% An FSA $\mathcal{A}$ is a quintuple $\left(\Psi, \psi_\text{init}, \Psi_f, L, \delta\right)$
+% satisfying:
+% \begin{itemize}
+%     \item $\Psi$ is a finite set of states.
+%     \item $\psi_\text{init}\in \Psi$ is the initial state.
+%     \item $\Psi_f\subseteq \Psi$ is the set of final (or accepting) states.
+%     \item $\delta:\Psi \times L \longrightarrow \Psi$ is the transition function.
+% \end{itemize}
 
-Given a trajectory $\xi \in \Xi^{\mathbb{N}}$, the \textbf{trace} of $\xi$ following the automaton $\mathcal{A}$
-is a sequence $\tau_{\mathcal{A}}(\xi) := \psi \in \Psi^{\mathbb{N}}$ defined as:
-\[\forall t\in\mathbb{N},\quad \psi(t) = \delta(\psi(t-1), \mathcal{L}(\xi(t)))\]
-where $\psi(-1) = \psi_\text{init}$, and $\mathcal{L}:\Xi\longrightarrow L$
-is a labeling function.
+% Given a trajectory $\xi \in \Xi^{\mathbb{N}}$, the \textbf{trace} of $\xi$ following the automaton $\mathcal{A}$
+% is a sequence $\tau_{\mathcal{A}}(\xi) := \psi \in \Psi^{\mathbb{N}}$ defined as:
+% \[\forall t\in\mathbb{N},\quad \psi(t) = \delta(\psi(t-1), \mathcal{L}(\xi(t)))\]
+% where $\psi(-1) = \psi_\text{init}$, and $\mathcal{L}:\Xi\longrightarrow L$
+% is a labeling function.
 
-The \textbf{specification dictated by the automaton} $\mathcal{A}$ is therefore the set 
-of all trajectories whose trace eventually reaches a final state of $\mathcal{A}$:
-\[\mathcal{S}_\mathcal{A} = \left\{\xi\in \Xi^{\mathbb{N}}\mid \exists t\in\mathbb{N}/ \quad\tau_{\mathcal{A}}(\xi)(t) \in \Psi_f\right\}.\]
+% The \textbf{specification dictated by the automaton} $\mathcal{A}$ is therefore the set 
+% of all trajectories whose trace eventually reaches a final state of $\mathcal{A}$:
+% \[\mathcal{S}_\mathcal{A} = \left\{\xi\in \Xi^{\mathbb{N}}\mid \exists t\in\mathbb{N}/ \quad\tau_{\mathcal{A}}(\xi)(t) \in \Psi_f\right\}.\]
 
-Similar to previous sections on controller synthesis, the goal is to construct a controller and a set 
-of initial states guaranteeing the specification. However, the task is slightly more complicated,
-since it requires the two functions $h_1$ and $h_2$. We utilize the following approach:
+% Similar to previous sections on controller synthesis, the goal is to construct a controller and a set 
+% of initial states guaranteeing the specification. However, the task is slightly more complicated,
+% since it requires the two functions $h_1$ and $h_2$. We utilize the following approach:
 
-Consider a controller in the form of \cref{eq:control}, an FSA
-$\mathcal{A}=\left(\Psi,\psi_\text{init},Q_a,L,\delta\right)$, and a labeling function $\mathcal{L}$.
-We assume that $h_1\left(\cdot,\cdot\right) = \delta(\cdot,\mathcal{L}(\cdot))$.
+% Consider a controller in the form of \cref{eq:control}, an FSA
+% $\mathcal{A}=\left(\Psi,\psi_\text{init},Q_a,L,\delta\right)$, and a labeling function $\mathcal{L}$.
+% We assume that $h_1\left(\cdot,\cdot\right) = \delta(\cdot,\mathcal{L}(\cdot))$.
 
-We introduce an extended symbolic system characterized by a sequence $\tilde{\xi} \in \left(\Psi\times \Xi\right)^{\mathbb{N}}$
-called \textbf{the extended state}, defined as:
-\[\forall t\in \mathbb{N}, \quad \tilde{\xi}(t) = \begin{pmatrix}
-    \psi(t)\\ \xi(t)
-\end{pmatrix}\]
-where 
-\begin{equation} 
-\label{eq:extended_system}
-    \forall t\in\mathbb{N},\quad \begin{cases}
-\psi(t+1) = h_1\left(\psi(t), \xi(t+1)\right),\\
-\xi(t+1) \in g\left(\xi(t), \sigma(t)\right)
-\end{cases}
-\end{equation}
-and $\psi(0) = h_1\left(\psi_\text{init},\xi(0)\right)$. The dynamics of the extended state can hence be expressed as:
-\begin{equation}
-    \label{eq:extended_dynamic}
-\forall t\in\mathbb{N},\quad \tilde{\xi}(t+1) \in \tilde{g}\left(\tilde{\xi}(t),\sigma(t)\right),
-\end{equation}
-where we define $\tilde{g}:\left(\Psi\times\Xi \right)\times \Sigma 
-\longrightarrow \mathcal{P}\left(\Psi,\Xi\right)$ as:
-\begin{align*}
-\forall \left((\psi, \xi),\sigma\right) &\in \left(\Psi\times\Xi \right)\times \Sigma,\quad \\ &\tilde{g}\left(\left(\psi,\xi\right),\sigma\right) = \big\{\left(\delta \left(\psi,\mathcal{L}(\eta)\right),\eta\right)\mid \eta \in g(\xi, \sigma)\big\}.
-\end{align*}
-The problem is therefore reduced to the symbolic dynamical system \cref{eq:extended_dynamic}
-with the reachability specification induced by the set $Q_a\times \Xi$. 
-An application of the methods in \cref{sec:reach} yields a reachability domain $Q_0$ satisfying the automaton-based 
-specification, \emph{i.e.},
-\[\forall \xi\in Q_0,\quad \mathcal{T}_\text{symb}(\xi)\subseteq \mathcal{S}_\mathcal{A}.\]
+% We introduce an extended symbolic system characterized by a sequence $\tilde{\xi} \in \left(\Psi\times \Xi\right)^{\mathbb{N}}$
+% called \textbf{the extended state}, defined as:
+% \[\forall t\in \mathbb{N}, \quad \tilde{\xi}(t) = \begin{pmatrix}
+%     \psi(t)\\ \xi(t)
+% \end{pmatrix}\]
+% where 
+% \begin{equation} 
+% \label{eq:extended_system}
+%     \forall t\in\mathbb{N},\quad \begin{cases}
+% \psi(t+1) = h_1\left(\psi(t), \xi(t+1)\right),\\
+% \xi(t+1) \in g\left(\xi(t), \sigma(t)\right)
+% \end{cases}
+% \end{equation}
+% and $\psi(0) = h_1\left(\psi_\text{init},\xi(0)\right)$. The dynamics of the extended state can hence be expressed as:
+% \begin{equation}
+%     \label{eq:extended_dynamic}
+% \forall t\in\mathbb{N},\quad \tilde{\xi}(t+1) \in \tilde{g}\left(\tilde{\xi}(t),\sigma(t)\right),
+% \end{equation}
+% where we define $\tilde{g}:\left(\Psi\times\Xi \right)\times \Sigma 
+% \longrightarrow \mathcal{P}\left(\Psi,\Xi\right)$ as:
+% \begin{align*}
+% \forall \left((\psi, \xi),\sigma\right) &\in \left(\Psi\times\Xi \right)\times \Sigma,\quad \\ &\tilde{g}\left(\left(\psi,\xi\right),\sigma\right) = \big\{\left(\delta \left(\psi,\mathcal{L}(\eta)\right),\eta\right)\mid \eta \in g(\xi, \sigma)\big\}.
+% \end{align*}
+% The problem is therefore reduced to the symbolic dynamical system \cref{eq:extended_dynamic}
+% with the reachability specification induced by the set $Q_a\times \Xi$. 
+% An application of the methods in \cref{sec:reach} yields a reachability domain $Q_0$ satisfying the automaton-based 
+% specification, \emph{i.e.},
+% \[\forall \xi\in Q_0,\quad \mathcal{T}_\text{symb}(\xi)\subseteq \mathcal{S}_\mathcal{A}.\]
 
-\subsection{Concretization}
+% \subsection{Concretization}
 
-After synthesizing a controller that satisfies the desired specification, the final phase consists 
-of expressing it in the continuous space once again. The controller \cref{eq:control}
-can be expressed using continuous states as:
-\begin{equation}
-    \label{eq:continuous_controller}
-    \forall t\in\mathbb{N},\quad \begin{cases}
-    \psi(t) = h_1\left(\psi(t-1), q(\mathbold{x}(t))\right),\\
-    u(t) = p\left(h_2\left(\psi(t), q(\mathbold{x}(t))\right)\right)
-    \end{cases}.
-\end{equation}
-In the particular case where the controller is static, this expression reduces to $u = p\circ h \circ q \circ \mathbold{x}$.
+% After synthesizing a controller that satisfies the desired specification, the final phase consists 
+% of expressing it in the continuous space once again. The controller \cref{eq:control}
+% can be expressed using continuous states as:
+% \begin{equation}
+%     \label{eq:continuous_controller}
+%     \forall t\in\mathbb{N},\quad \begin{cases}
+%     \psi(t) = h_1\left(\psi(t-1), q(\mathbold{x}(t))\right),\\
+%     u(t) = p\left(h_2\left(\psi(t), q(\mathbold{x}(t))\right)\right)
+%     \end{cases}.
+% \end{equation}
+% In the particular case where the controller is static, this expression reduces to $u = p\circ h \circ q \circ \mathbold{x}$.
 
-What guarantees the ``faithfulness'' of this controller to the original, continuous system is the fact that 
-the trajectories induced by the concrete controller \cref{eq:continuous_controller}, when viewed through the abstraction interface, 
-constitute a subset of the symbolic trajectories. To be more precise, we introduce the set 
-$\mathcal{T}_\text{conc}\left(\mathbold{x}_0\right)$
-as the set of sequences $\left(\mathbold{x}_t\right)_{t\in\mathbb{N}}$
-in $\mathbb{R}^{n_X}$ whose subsequent terms are obtained 
-using \cref{eq:continuous_dynamic_system} and \cref{eq:continuous_controller}.
-Given this notation, we are able to state the most important theorem of this framework:
-\textbf{the fundamental theorem of symbolic control}: given $\mathbold{x}_0\in\mathbb{R}^{n_X}$,
-we have 
-\[q\left(\mathcal{T}_\text{conc}\left(\mathbold{x}_0\right)\right)\subseteq \mathcal{T}_\text{symb}\left(q\left(\mathbold{x}_0\right)\right).\]
+% What guarantees the ``faithfulness'' of this controller to the original, continuous system is the fact that 
+% the trajectories induced by the concrete controller \cref{eq:continuous_controller}, when viewed through the abstraction interface, 
+% constitute a subset of the symbolic trajectories. To be more precise, we introduce the set 
+% $\mathcal{T}_\text{conc}\left(\mathbold{x}_0\right)$
+% as the set of sequences $\left(\mathbold{x}_t\right)_{t\in\mathbb{N}}$
+% in $\mathbb{R}^{n_X}$ whose subsequent terms are obtained 
+% using \cref{eq:continuous_dynamic_system} and \cref{eq:continuous_controller}.
+% Given this notation, we are able to state the most important theorem of this framework:
+% \textbf{the fundamental theorem of symbolic control}: given $\mathbold{x}_0\in\mathbb{R}^{n_X}$,
+% we have 
+% \[q\left(\mathcal{T}_\text{conc}\left(\mathbold{x}_0\right)\right)\subseteq \mathcal{T}_\text{symb}\left(q\left(\mathbold{x}_0\right)\right).\]
 
-What this implies is that desired specifications on the continuous system can be achieved by applying them 
-to the abstract model without risk of loss.
+% What this implies is that desired specifications on the continuous system can be achieved by applying them 
+% to the abstract model without risk of loss.
+
+\section{Introduction}
+
+We present in this report a general framework 
+implementing symbolic control theory, exploiting the 
+theoretical scope of \citet{girard2024approches}.
+Furthermore, we present an application of this framework 
+on a circular building temperature regulation 
+problem, as well as ablation studies on different components of 
+the optimization module.
 
 \section{Project Architecture and Pipeline}
 
@@ -519,7 +572,7 @@ and the general pipeline. For more details on the implementation,
 we refer to~\cref{sec:implementation_det}.
 
 The project provides a generic framework for symbolic control
-based on the theoretical framework presented in~\cref{sec:theory}.
+based on the theoretical framework presented in \citet{girard2024approches}.
 This framework is not tied to a specific dynamical system
 or application. Instead, an application that intends to use it
 must provide the following elements:
@@ -725,11 +778,11 @@ Controller execution therefore uses the previously constructed policy;
 it does not repeat the reachable-set enclosure or synthesis computations
 at every time step. Reachability and finite-task execution terminate
 when the policy reports that the target has been reached (See~\cref{fig:framework_pipeline}).
-\end{multicols}
+% \end{multicols}
 
 
 
-\begin{figure}[htbp]
+\begin{figure*}[t]
     \centering
     \resizebox{0.8\linewidth}{!}{%
     \begin{tikzpicture}[
@@ -874,9 +927,9 @@ when the policy reports that the target has been reached (See~\cref{fig:framewor
     Automaton-specific components and execution memory are omitted
     for clarity.}
     \label{fig:framework_pipeline}
-\end{figure}
+\end{figure*}
 
-\begin{multicols}{2}
+% \begin{multicols}{2}
 
 \subsection{Main Design Choices}
 
@@ -941,11 +994,191 @@ changes to these elements may require a new synthesis run.
 \section{Implementation Details}
 \label{sec:implementation_det}
 
-\end{multicols}
+In this section, we present different 
+techniques, some of the implementation details 
+and data representations
+that we used in this framework.
+
+\subsection{Lazy Abstraction}
+
+Lazy abstraction \citep{girard2024approches}
+is based on the idea that 
+the controller might not (\emph{and likely will not}) exploit all state-command pairs.
+Safety synthesis can stop testing commands for a state as soon as it
+finds one that keeps all possible successors in the candidate safe set.
+
+
+\begin{figure}[htbp]
+    \centering
+\begin{tikzpicture}
+\node[stage] (lazy-abstraction) at (0,0) {Abstraction};
+\node[stage] (lazy-synthesis) at (0,-2.2) {Synthesis};
+
+\draw[flow] ([xshift=-6mm]lazy-synthesis.north)
+    -- node[flow label, left] {Request\\transitions}
+    ([xshift=-6mm]lazy-abstraction.south);
+
+\draw[flow] ([xshift=6mm]lazy-abstraction.south)
+    -- node[flow label, right] {Return\\transitions}
+    ([xshift=6mm]lazy-synthesis.north);
+\end{tikzpicture}
+\caption{Lazy Abstraction Schema: dynamically computing abstract state-command pairs 
+on the fly, as opposed to pre-computing.}
+\end{figure}
+
+
+Algorithmically, Let $S_0$ be the set of abstract cells in the safe region $Q_s$.
+At iteration $k$, try commands $\sigma$ in order for each $\xi\in S_k$.
+
+\begin{enumerate}
+\item Use monotonicity to compute the enclosure
+    $\mathbb{Y}_{\xi,\sigma}$ and map it to the symbolic successor
+    set $g(\xi,\sigma)$.
+\item If $\varnothing \neq g(\xi,\sigma)\subseteq S_k$, retain
+    $\xi$ in $S_{k+1}$, record $\sigma$ for this iteration, and
+    move to the next state.
+\item If every command fails, omit $\xi$ from $S_{k+1}$.
+\end{enumerate}
+
+Repeat until $S_{k+1}=S_k$. The stabilized set is the winning domain,
+and the commands recorded on the final pass define the controller $h$.
+
+
+\subsection{Concurrency}
+
+The function $g$ is pure; it does not have computational effect nor 
+does it alter the state of other data. The computation of 
+$g(\xi,\sigma)$ is hence thread-safe and be split across 
+multiple batches that run in parallel. This primarily relies 
+on two techniques:
+
+\begin{itemize}
+    \item \textbf{Multi-threading}: we can make use of the machine's CPU cores 
+    and available threads, and/or GPU cores if applicable via custom CUDA kernels.
+    \item \textbf{SIMD}: Single-Instruction-Multiple-Data instructions are supported nearly by all modern 
+    machines. Although the the GNU g++ compiler already vectorizes some operations and loops,
+    source code by itself is often not enough as a hint for the compiler to exploit it 
+    to the furthest extent. We make sure to manually use vectorization when correct.
+\end{itemize}
+
+Both these techniques rely on the OpenMP platform on C++20.
+
+\subsection{Compositional Abstraction}
+
+The temperature regulation problem enjoys the property
+that the dynamics of each component is only dependent on 
+its neighbors, representing adjacent rooms.
+This can also be motivated by the following observation: 
+the dynamic system can be written as:
+\[\bm{T}(t+1) = \alpha\bm{W}\bm{T}(t) + \left(a\bm{1}_N - b \bm{u}(t)\right)\odot \bm{T}(t) - c\bm{1}_N + d \bm{u}(t)\]
+where the matrix $\bm{W}$ is sparse (exactly two ones per row):
+  \[\bm{W} = \begin{pmatrix}
+    0 & 1 & \cdots & 0 & 0 & 1\\
+    1 & 0 & 1 &\cdots & 0 & 0\\
+    0 & 1 & 0 & 1 &\cdots & 0\\
+    \vdots & \vdots & \ddots & \ddots & \ddots & \vdots \\
+    1 & 0 &\cdots &\cdots & 1 & 0
+  \end{pmatrix}\]
+We can hence build the transition table for one room and reuse it around the ring.
+This is the idea behind \textbf{Compositional Abstraction}
+\citep{saoud2021contract}.
+
+Let $\xi_i\in\{0,\ldots,9\}$ be the temperature cell of room $i$.
+  Its two neighbors enter the dynamics through their sum. Since the grid
+  is uniform, the bounds on that sum depend only on
+  \[
+    s_i = \xi_{i-1}+\xi_{i+1}\in\{0,\ldots,18\}.
+  \]
+
+  A local transition is therefore indexed by $(s_i,\xi_i,u_i)$.
+  The entire ring shares one tensor with
+  \[
+    \underbrace{19}_{\text{neighbor sums}}
+    \times
+    \underbrace{10}_{\text{own cells}}
+    \times
+    \underbrace{3}_{\text{heater levels}}
+    = 570 \text{ entries},
+  \]
+
+  \begin{itemize}
+    \item \textbf{Abstraction.} We build one $19\times 10\times 3$
+      transition table and share it across all rooms. Each entry gives
+      the possible next cells of one room and records whether its
+      temperature can leave $[17,22]$.
+
+
+    \item \textbf{Synthesis.} For each of the $19\times 10=190$ local
+      patterns, we check the three heater settings and keep the safe ones.
+      The resulting policy uses only the room's own cell $\xi_i$ and the
+      sum of its neighbors' cell indices $\xi_{i-1}+\xi_{i+1}$.
+  \end{itemize}
+
+  With the grid and heater levels fixed, abstraction and synthesis
+    each take $\mathcal{O}(1)$ time and space.
+\begin{table*}[t]
+    \caption{Table of Results}
+    \label{tab:res}
+    \centering
+\begin{tabular}{l c c c c}
+\toprule
+\multirow{2}{*}{\textbf{Method}} & \multirow{2}{*}{\textbf{$N \uparrow$}} & \multirow{2}{*}{\textbf{Peak RSS (MB) $\downarrow$}} & \multicolumn{2}{c}{\textbf{Time (s) $\downarrow$}}\\
+    & & & Abstract & Synthesis \\
+\midrule
+Naive (Baseline) & $5$ & $4270.179$ & $12.975$ & $0.032$ \\
++ Lazy Abstraction & $6$ & $7.008$ & $1.0638 \times 10^{-5}$ & $12.588$ \\
++ Multithreading (22) & $7$ & $61.62$ & $1.626 \times 10^{-5}$ & $136.785$ \\
++ SIMD & $7$ & $60.636$ & $1.135 \times 10^{-5}$ & $72.548$ \\
+\addlinespace
+\textbf{+ Compositional Abstraction}  & $+\infty^*$ & $4.192$ & $1.253 \times 10^{-6}$ & $2.942\times 10^{-3}$ \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+
+\section{Evaluation Protocol \& Results}
+
+To rigorously test of the contribution of each component,
+we fix:
+  \begin{itemize}
+    \item \textbf{CPU}: Intel Ultra 9 185H (22 threads) @ 4.800GHz
+    \item \textbf{RAM}: 32GB DDR5 @ 7.5GHz
+    \item \textbf{OS}: Arch Linux x86\_64
+    \item \textbf{Programming Language \& Compiler}: C++20, g++ (GCC) 16.2.1 20260810
+    \item \textbf{Time Window}: 180 seconds
+  \end{itemize}
+to solve for the largest $N$ possible.
 
 
 
-\break
+Our results are presented in \cref{tab:res}.
+The ``$+\infty$'' marked with an asterisk indicates 
+that computation can be executed for arbitrarily large integers;
+our current experiments include only up to $2^{64}-1$,
+this value being the largest unsigned integer representable 
+by a standard \texttt{long long} C++ integer (64 bits).
+
+We also highlight the weakness of using concurrency; within 
+the time window that we fixed (3 minutes), parallelization 
+techniques did not have a significant improvement on the result.
+To highlight this, we even ran the same application using a custom 
+GPU kernel using NVIDIA A100 on Toubkal HPC \citep{Kissami2025Toubkal}.
+The application 
+reaches $N=8$ in $10.504$ seconds using $214.577$ MB of VRAM, and runs into timeout 
+for $N=9$. 
+
+Paralellism does not affect \textbf{asymtotic growth}: while 
+it surely scales down the workload linearly, the problem 
+still grows exponentially. Furthermore,
+not everything in the application can be parallelized, 
+appealing to \textbf{Amdahl's pitfall}.
+
+\section{Source Code}
+
+The source code for the application is provided in the following GitHub 
+repository: \href{https://github.com/symbolic-control/symbolic-control}{https://github.com/symbolic-control/symbolic-control}.
+
+
 \bibliographystyle{apalike}
 \bibliography{references}
 

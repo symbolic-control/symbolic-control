@@ -779,13 +779,195 @@ Specifications}
   \vspace{0.5cm}
 
   \pause 
-  {\color{red}For reference.}
+  {\color{red}For reference, custom CUDA kernels that parallelize the workload on a Toubkal HPC NVIDIA A100 compute node \citep{Kissami2025Toubkal}
+  reach $N=8$ in $10.504$ seconds using $214.577$ MB of VRAM, and run into timeout 
+  for $N=9$.}
 \end{frame}
+
+
+\begin{frame}{Optimization Techniques}{Compositional Abstraction}
+  
+  \pause
+  Even on extremly powerful compute power, the execution is still inefficient.
+  Compute power can only scale down \textbf{linearly}, while the problem scales \textbf{exponentially}.
+
+  \vspace{0.5cm}
+\pause
+Furthermore, parallelism can only take you so far (Amdahl's pitfall).
+
+  \vspace{0.5cm}
+\pause
+  It looks like we are always still hit by the exponential wall. But\ldots
+  
+  \vspace{0.5cm}
+
+  \pause
+  We might make the observation that the dynamic system achieves locality in some sense:
+  each room's temperature only depends on the temperatures of its neighbors.
+
+
+
+\end{frame}
+
+\begin{frame}{Optimization Techniques}{Compositional Abstraction}
+    \pause 
+  Another way to look at it: the dynamic system can be written as:
+  \[\bm{T}(t+1) = \alpha\bm{W}\bm{T}(t) + \left(a\bm{1}_N - b \bm{u}(t)\right)\odot \bm{T}(t) - c\bm{1}_N + d \bm{u}(t)\]
+  where the matrix $\bm{W}$ is sparse (exactly two ones per row):
+  \[\bm{W} = \begin{pmatrix}
+    0 & 1 & \cdots & 0 & 0 & 1\\
+    1 & 0 & 1 &\cdots & 0 & 0\\
+    0 & 1 & 0 & 1 &\cdots & 0\\
+    \vdots & \vdots & \ddots & \ddots & \ddots & \vdots \\
+    1 & 0 &\cdots &\cdots & 1 & 0
+  \end{pmatrix}\]
+\end{frame}
+
+\begin{frame}{Optimization Techniques}{Compositional Abstraction}
+
+  \begin{block}{Heuristic Idea}
+    Build the transition table for one room and reuse it around the ring.
+  \end{block}
+
+  \pause
+  Let $\xi_i\in\{0,\ldots,9\}$ be the temperature cell of room $i$.
+  Its two neighbors enter the dynamics through their sum. Since the grid
+  is uniform, the bounds on that sum depend only on
+  \[
+    s_i = \xi_{i-1}+\xi_{i+1}\in\{0,\ldots,18\}.
+  \]
+
+  \pause
+  A local transition is therefore indexed by $(s_i,\xi_i,u_i)$.
+  The entire ring shares one table with
+  \[
+    \underbrace{19}_{\text{neighbor sums}}
+    \times
+    \underbrace{10}_{\text{own cells}}
+    \times
+    \underbrace{3}_{\text{heater levels}}
+    = \alert{570}\ \text{entries},
+  \]
+  regardless of the number of rooms $N$. This is \textbf{Compositional Abstraction} \citep{saoud2021contract}
+
+\end{frame}
+
+\begin{frame}{Optimization Techniques}{Compositional Abstraction}
+
+  For each table entry, monotonicity gives the lowest next temperature
+  at the lower corner and the highest at the upper corner.
+
+  \pause
+  \begin{exampleblock}{One lookup}
+    Suppose room $i$ and both neighbors are in cell $0$
+    ($17$ to $17.5^\circ$C), and $u_i=0.3$.
+    The next temperature lies in $[17.081,17.545]^\circ$C.
+    This interval crosses $17.5^\circ$C, so the lookup returns
+    successor cells $\{0,1\}$.
+  \end{exampleblock}
+
+  \pause
+  For a global query $(\bm{\xi},\bm{u})$, let $R_i$ be the set of
+  in-domain cells returned for room $i$. The ordinary successors of
+  the box abstraction are
+  \[
+    g_{\mathrm{in}}(\bm{\xi},\bm{u}) = R_1\times\cdots\times R_N.
+  \]
+  Include the outside state if any room's interval extends beyond
+  $[17,22]$. Thus $N$ lookups describe the global transition
+  without enumerating the product.
+
+\end{frame}
+
+\begin{frame}{Optimization Techniques}{Compositional Abstraction}
+
+  \begin{itemize}
+    \item \textbf{Abstraction.} We build one $19\times 10\times 3$
+      transition table and share it across all rooms. Each entry gives
+      the possible next cells of one room and records whether its
+      temperature can leave $[17,22]$.
+
+    \pause
+    \item \textbf{Synthesis.} For each of the $19\times 10=190$ local
+      patterns, we check the three heater settings and keep the safe ones.
+      The resulting policy uses only the room's own cell $\xi_i$ and the
+      sum of its neighbors' cell indices $\xi_{i-1}+\xi_{i+1}$.
+  \end{itemize}
+
+  \pause
+  \begin{block}{Cost as the number of rooms $N$ grows}
+    With the grid and heater levels fixed, abstraction and synthesis
+    each take $\mathcal{O}(1)$ time and space. Applying the policy takes
+    one lookup per room, hence $\Theta(N)$ time for the whole ring.
+  \end{block}
+
+\end{frame}
+
+
+\begin{frame}{The Leaderboard}{}
+  \centering
+
+  \pause
+ \resizebox{\textwidth}{!}{\begin{tabular}{l c c c c}
+    \toprule
+    \multirow{2}{*}{\textbf{Method}} & \multirow{2}{*}{\textbf{$N \uparrow$}} & \multirow{2}{*}{\textbf{Peak RSS (MB) $\downarrow$}} & \multicolumn{2}{c}{\textbf{Time (s) $\downarrow$}}\\
+     & & & Abstract & Synthesis \\
+    \midrule
+    Naive (Baseline) & $5$ & $4270.179$ & $12.975$ & $0.032$ \\
+    + Lazy Abstraction & $6$ & $7.008$ & $1.0638 \times 10^{-5}$ & $12.588$ \\
+    + Multithreading (22) & $7$ & $61.62$ & $1.626 \times 10^{-5}$ & $136.785$ \\
+    + SIMD & $7$ & $60.636$ & $1.135 \times 10^{-5}$ & $72.548$ \\
+    \addlinespace
+    \pause
+    \textbf{+ Compositional Abstraction}  & $+\infty^*$ & $4.192$ & $1.253 \times 10^{-6}$ & $2.942\times 10^{-3}$ \\
+    \bottomrule
+  \end{tabular}}
+
+  \vspace{0.5cm}
+
+  $^*$Practically, this largest $N$ we could check against is $2^{64}-1$, which is the maximum 
+  representable integer using standard C++ types. The table from which controller policy is induced 
+  has fixed size for any $N$.
+
+\end{frame}
+
+
+
+
+\section{Conclusion \& Future Work}
+
+\begin{frame}{Conclusion \& Future Work}
+
+  \begin{block}{Conclusion}
+    We used the same symbolic control framework for mobile robot navigation
+    and temperature regulation. For the thermal ring, one shared table of
+    \alert{570 local transitions} suffices to synthesize a controller that
+    keeps all \alert{$10^N$ cells} safe, for any $N\geq 3$.
+  \end{block}
+
+  \pause
+  \begin{block}{Future work}
+    Can we extend the method to a building with a shared heating budget,
+    $\sum_{i=1}^{N} u_i \leq B$? Each room can still identify its safe
+    heater settings, but the controller must now coordinate those choices
+    across the building.\\
+
+    The over-approximation methods are still ``taken-as-a-given'' from the user without further verification.
+    Can we implement numerical methods that certify the enclosure?
+  \end{block}
+  
+
+\end{frame}
+
 
 
 \begin{frame}[allowframebreaks]{References}
   \bibliographystyle{plainnat}
   \bibliography{references}
+
+  \vspace{0.5cm}
+  \centering
+  \Large Thank you for your attention.
 \end{frame}
 
 
